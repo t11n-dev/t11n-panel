@@ -22,4 +22,4 @@ type Event struct {
 	Error string          `json:"error,omitempty"`
 }
 
-const maxRequestBytes = 1 << 20
+const maxRequestBytes = 8 << 20 // file editor saves up to 5 MiB

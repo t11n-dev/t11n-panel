@@ -2,6 +2,9 @@ package runtime
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -10,7 +13,7 @@ import (
 // aptPHP installs side-by-side php<X.Y>-fpm packages from the Ondřej Surý
 // repository (ppa:ondrej/php on Ubuntu, packages.sury.org on Debian), which
 // install.sh adds. Each version ships its own FPM service and extensions.
-type aptPHP struct{}
+type aptPHP struct{ shims string }
 
 var phpVersion = regexp.MustCompile(`^[5-9]\.[0-9]$`)
 
@@ -20,7 +23,7 @@ var phpExtensions = []string{"cli", "common", "fpm", "opcache", "mysql", "pgsql"
 
 var aptEnv = []string{"DEBIAN_FRONTEND=noninteractive", "LC_ALL=C"}
 
-func newAptPHP() *aptPHP { return &aptPHP{} }
+func newAptPHP(p Paths) *aptPHP { return &aptPHP{shims: filepath.Join(p.RuntimesDir, "php-shims")} }
 
 func (a *aptPHP) Info(context.Context) Info {
 	i := Info{Name: "php", Title: "PHP", Backend: "apt (sury)", Available: fileExists("/usr/bin/apt-get") && fileExists("/usr/bin/dpkg-query")}
@@ -107,4 +110,32 @@ func (a *aptPHP) Uninstall(ctx context.Context, v string, log LogFunc) error {
 		return nil
 	}
 	return run(ctx, aptEnv, log, "/usr/bin/apt-get", append([]string{"purge", "-y"}, pkgs...)...)
+}
+
+// Env exposes "php" (and phpize/php-config when present) for the chosen
+// version through a small shim directory, so composer & co pick it up.
+func (a *aptPHP) Env(ctx context.Context, v string) (RunEnv, error) {
+	if err := checkVersion(phpVersion, v); err != nil {
+		return RunEnv{}, err
+	}
+	if !fileExists("/usr/bin/php" + v) {
+		return RunEnv{}, fmt.Errorf("PHP %s is not installed", v)
+	}
+	dir := filepath.Join(a.shims, v)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return RunEnv{}, err
+	}
+	for _, b := range []string{"php", "phpize", "php-config"} {
+		target := "/usr/bin/" + b + v
+		link := filepath.Join(dir, b)
+		if fileExists(target) {
+			if cur, err := os.Readlink(link); err != nil || cur != target {
+				os.Remove(link)
+				if err := os.Symlink(target, link); err != nil {
+					return RunEnv{}, err
+				}
+			}
+		}
+	}
+	return RunEnv{Path: []string{dir}}, nil
 }

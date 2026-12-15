@@ -22,12 +22,27 @@ Options (environment variables, put them after `sudo`, e.g. `| sudo T11N_PORT=28
 | `T11N_PORT=28443` | panel port on first install (default: random 20000–60000) |
 | `T11N_BINARY=/path/t11n` | install a local binary instead of downloading |
 | `T11N_NO_TOOLS=1` | skip installing mise / uv / rustup / the PHP repository |
+| `T11N_MINIMAL=1` | skip the server components (nginx, ufw, cron, git, zip, sqlite3, …) |
 
-Change a password:
+Show the URL and login again, change a password, or update from the CLI
+(updates are also one click in **Settings → Updates**):
 
 ```bash
+sudo t11n info
 sudo -u t11n t11n passwd -config /etc/t11n/config.json admin
 ```
+
+## Uninstall
+
+```bash
+# remove the panel only; apps, websites, databases and backups keep running
+curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo bash
+
+# remove everything the panel created as well (apps, sites, cron jobs, /srv/apps, /srv/www, backups)
+curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo T11N_PURGE=1 bash
+```
+
+Installed packages (nginx, MariaDB, PostgreSQL, Docker…) are never removed.
 
 ## Architecture
 
@@ -101,11 +116,16 @@ make dev-web      # terminal 3 — http://localhost:5173 (proxies /api → :2844
 git tag v0.1.1 && git push origin v0.1.1   # GitHub Actions builds amd64 + arm64 and publishes the release
 ```
 
-## Roadmap
+## Features
 
-1. ✅ Dashboard, runtime manager
-2. App manager: templated systemd units, env vars, journald logs, start/stop
-3. Websites: Nginx reverse proxy / PHP-FPM pools, Let's Encrypt
-4. Git deploy + webhook + rollback (`releases/` + `current` symlink)
-5. Web terminal, file manager, firewall, cron
-6. Databases (MySQL/PostgreSQL/Redis), Docker, S3 backups
+- **Dashboard**: live CPU, memory, network and disk I/O (sampled only while someone is watching)
+- **Applications**: Git deploys with build step, releases + one-click rollback, push webhooks, deploy keys, env vars, live logs, memory/CPU limits — each app is a hardened systemd unit with its own user
+- **Websites**: nginx reverse proxy, static or PHP-FPM (per-site pool), automatic Let's Encrypt with renewal
+- **Databases**: MariaDB, PostgreSQL, Redis — databases, users, passwords
+- **Docker**: containers, images, Compose stacks with an in-browser editor
+- **Runtimes**: Node, Bun, Deno, Python, Go, Rust, PHP — several versions side by side
+- **Files**: two-pane file manager with code editor, drag-and-drop upload, zip/tar, permissions, copy/move
+- **Terminal**: multi-tab root terminal (xterm.js) that survives page navigation
+- **Services, processes, ports, firewall (ufw), cron jobs, backups (local + S3)**
+- **Security**: secret entrance path, Argon2id, TOTP 2FA, CSRF, login rate limit, audit log, privilege-separated agent
+- **One-click self-update** with SHA-256 verification

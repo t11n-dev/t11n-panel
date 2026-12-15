@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -85,4 +87,14 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// Port returns the numeric panel port from Listen (":28443" → 28443).
+func (c Config) Port() int {
+	_, p, ok := strings.Cut(c.Listen, ":")
+	for ok && strings.Contains(p, ":") { // [::]:port
+		_, p, ok = strings.Cut(p, ":")
+	}
+	n, _ := strconv.Atoi(p)
+	return n
 }

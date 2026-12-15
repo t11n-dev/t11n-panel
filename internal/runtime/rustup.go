@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -9,8 +11,9 @@ import (
 
 // rustup is the official Rust toolchain manager.
 type rustup struct {
-	bin string
-	env []string
+	bin  string
+	home string // RUSTUP_HOME
+	env  []string
 }
 
 var rustVersion = regexp.MustCompile(`^(stable|beta|nightly|1\.[0-9]{1,3}(\.[0-9]{1,3})?)(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$`)
@@ -18,7 +21,8 @@ var rustVersion = regexp.MustCompile(`^(stable|beta|nightly|1\.[0-9]{1,3}(\.[0-9
 func newRustup(p Paths) *rustup {
 	cargo := filepath.Join(p.RuntimesDir, "rust", "cargo")
 	return &rustup{
-		bin: filepath.Join(cargo, "bin", "rustup"),
+		home: filepath.Join(p.RuntimesDir, "rust", "rustup"),
+		bin:  filepath.Join(cargo, "bin", "rustup"),
 		env: []string{
 			"RUSTUP_HOME=" + filepath.Join(p.RuntimesDir, "rust", "rustup"),
 			"CARGO_HOME=" + cargo,
@@ -69,4 +73,26 @@ func (r *rustup) Uninstall(ctx context.Context, v string, log LogFunc) error {
 		return checkVersion(rustVersion, v)
 	}
 	return run(ctx, r.env, log, r.bin, "toolchain", "uninstall", v)
+}
+
+// Env points straight at the toolchain's bin dir (cargo, rustc), so apps
+// need no write access to the shared RUSTUP_HOME. v may be "stable" or the
+// full installed name "stable-x86_64-unknown-linux-gnu".
+func (r *rustup) Env(ctx context.Context, v string) (RunEnv, error) {
+	if !genericVersion.MatchString(v) {
+		return RunEnv{}, fmt.Errorf("invalid toolchain %q", v)
+	}
+	vs, err := r.ListInstalled(ctx)
+	if err != nil {
+		return RunEnv{}, err
+	}
+	for _, iv := range vs {
+		if iv.Version == v || strings.HasPrefix(iv.Version, v+"-") {
+			dir := filepath.Join(r.home, "toolchains", iv.Version, "bin")
+			if _, err := os.Stat(dir); err == nil {
+				return RunEnv{Path: []string{dir}}, nil
+			}
+		}
+	}
+	return RunEnv{}, fmt.Errorf("Rust %s is not installed", v)
 }

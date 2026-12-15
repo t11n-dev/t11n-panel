@@ -18,8 +18,12 @@ import (
 // Handler runs one operation. log streams progress lines to the caller.
 type Handler func(ctx context.Context, params json.RawMessage, log func(string)) (any, error)
 
+// RawHandler takes over the connection after the request line (terminal).
+type RawHandler func(ctx context.Context, params json.RawMessage, in *bufio.Reader, out io.Writer) error
+
 type op struct {
 	h       Handler
+	raw     RawHandler
 	timeout time.Duration
 }
 
@@ -36,6 +40,28 @@ func NewServer(socket string, panelUID, panelGID int) *Server {
 
 func (s *Server) Handle(name string, timeout time.Duration, h Handler) {
 	s.ops[name] = op{h: h, timeout: timeout}
+}
+
+func (s *Server) HandleRaw(name string, h RawHandler) {
+	s.ops[name] = op{raw: h}
+}
+
+// readLine reads one '\n'-terminated line of at most max bytes.
+func readLine(r *bufio.Reader, max int) ([]byte, error) {
+	var buf []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		buf = append(buf, chunk...)
+		if len(buf) > max {
+			return nil, errors.New("request too large")
+		}
+		if err == nil {
+			return buf, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+	}
 }
 
 func (s *Server) Serve(ctx context.Context) error {
@@ -113,8 +139,9 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 
-	c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	line, err := bufio.NewReader(io.LimitReader(c, maxRequestBytes)).ReadBytes('\n')
+	c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	br := bufio.NewReaderSize(c, 64*1024)
+	line, err := readLine(br, maxRequestBytes)
 	if err != nil {
 		fail(errors.New("bad request"))
 		return
@@ -128,6 +155,16 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 	o, ok := s.ops[req.Op]
 	if !ok {
 		fail(fmt.Errorf("unknown op %q", req.Op))
+		return
+	}
+
+	if o.raw != nil {
+		slog.Info("raw op start", "op", req.Op)
+		err := o.raw(ctx, req.Params, br, c)
+		slog.Info("raw op end", "op", req.Op, "err", err)
+		if err != nil {
+			fail(err)
+		}
 		return
 	}
 

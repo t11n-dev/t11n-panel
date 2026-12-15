@@ -3,21 +3,24 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // uv installs prebuilt CPython (python-build-standalone) in seconds.
 type uv struct {
-	bin string
-	env []string
+	bin      string
+	toolsDir string
+	env      []string
 }
 
 var pythonVersion = regexp.MustCompile(`^3\.[0-9]{1,2}(\.[0-9]{1,2})?$`)
 
 func newUV(p Paths) *uv {
 	return &uv{
-		bin: filepath.Join(p.ToolsDir, "uv"),
+		bin: filepath.Join(p.ToolsDir, "uv"), toolsDir: p.ToolsDir,
 		env: []string{
 			"UV_PYTHON_INSTALL_DIR=" + filepath.Join(p.RuntimesDir, "python"),
 			"UV_CACHE_DIR=" + filepath.Join(p.RuntimesDir, "uv-cache"),
@@ -97,4 +100,17 @@ func (u *uv) Uninstall(ctx context.Context, v string, log LogFunc) error {
 		return err
 	}
 	return run(ctx, u.env, log, u.bin, "python", "uninstall", v)
+}
+
+func (u *uv) Env(ctx context.Context, v string) (RunEnv, error) {
+	vs, err := u.ListInstalled(ctx)
+	if err != nil {
+		return RunEnv{}, err
+	}
+	for _, iv := range vs {
+		if iv.Path != "" && (iv.Version == v || strings.HasPrefix(iv.Version, v+".")) {
+			return RunEnv{Path: []string{filepath.Dir(iv.Path), u.toolsDir}}, nil
+		}
+	}
+	return RunEnv{}, fmt.Errorf("Python %s is not installed", v)
 }

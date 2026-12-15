@@ -35,6 +35,47 @@ var migrations = []string{
 		ip         TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL
 	);`,
+	`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT '';
+	CREATE TABLE settings (
+		key   TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);
+	CREATE TABLE apps (
+		id            INTEGER PRIMARY KEY,
+		name          TEXT NOT NULL UNIQUE,
+		spec          TEXT NOT NULL,
+		webhook_token TEXT NOT NULL,
+		created_at    INTEGER NOT NULL,
+		updated_at    INTEGER NOT NULL
+	);
+	CREATE TABLE deploys (
+		id          INTEGER PRIMARY KEY,
+		app         TEXT NOT NULL,
+		trigger     TEXT NOT NULL,
+		status      TEXT NOT NULL,
+		task_id     TEXT NOT NULL DEFAULT '',
+		log         TEXT NOT NULL DEFAULT '',
+		started_at  INTEGER NOT NULL,
+		finished_at INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX deploys_app ON deploys(app, id DESC);
+	CREATE TABLE sites (
+		id         INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL UNIQUE,
+		spec       TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+	CREATE TABLE cron_jobs (
+		id         INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL,
+		schedule   TEXT NOT NULL,
+		user       TEXT NOT NULL,
+		command    TEXT NOT NULL,
+		enabled    INTEGER NOT NULL DEFAULT 1,
+		created_at INTEGER NOT NULL
+	);
+	CREATE INDEX audit_created ON audit_log(created_at DESC);`,
 }
 
 func Open(ctx context.Context, dataDir string) (*sql.DB, error) {

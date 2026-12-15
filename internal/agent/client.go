@@ -61,6 +61,28 @@ func (c *Client) Call(ctx context.Context, op string, params any, onLog func(str
 	return nil, errors.New("agent closed the connection")
 }
 
+// Dial sends a request for a raw op and hands back the connection.
+func (c *Client) Dial(ctx context.Context, op string, params any) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", c.Socket)
+	if err != nil {
+		return nil, fmt.Errorf("agent unreachable: %w", err)
+	}
+	req := Request{Op: op}
+	if params != nil {
+		if req.Params, err = json.Marshal(params); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	b, _ := json.Marshal(req)
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
 // CallInto decodes the result into out.
 func (c *Client) CallInto(ctx context.Context, op string, params, out any) error {
 	raw, err := c.Call(ctx, op, params, nil)

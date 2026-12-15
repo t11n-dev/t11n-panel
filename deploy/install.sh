@@ -10,6 +10,7 @@
 #   T11N_BINARY     path to a local t11n binary: skips the download
 #   T11N_PORT       panel port on first install (default: random 20000-60000)
 #   T11N_NO_TOOLS=1 skip installing mise / uv / rustup / the PHP repository
+#   T11N_MINIMAL=1  skip the server components (nginx, ufw, git, cron, …)
 set -euo pipefail
 
 REPO="${T11N_REPO:-t11n-dev/t11n-panel}"
@@ -49,6 +50,12 @@ if [ "$APT" = 1 ]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq curl ca-certificates openssl tar jq gnupg >/dev/null
+  if [ "${T11N_MINIMAL:-0}" != 1 ]; then
+    # Everything the panel drives: web server, firewall, scheduler, deploys, archives.
+    c_info "Installing server components (nginx, ufw, cron, git, zip, sqlite3, rsync, htop)"
+    apt-get install -y -qq nginx ufw cron git unzip zip sqlite3 rsync htop acl logrotate >/dev/null
+    systemctl enable -q --now nginx cron 2>/dev/null || true
+  fi
 else
   for b in curl openssl tar jq; do command -v $b >/dev/null || die "missing $b"; done
 fi
@@ -179,6 +186,7 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/t11n agent -config /etc/t11n/config.json
+Environment=GOMEMLIMIT=64MiB
 Restart=always
 RestartSec=2
 RuntimeDirectory=t11n
@@ -201,6 +209,10 @@ Group=t11n
 ExecStart=/usr/local/bin/t11n panel -config /etc/t11n/config.json
 Restart=always
 RestartSec=2
+# Small footprint on small VPS: soft Go heap limit + hard cgroup ceiling.
+Environment=GOMEMLIMIT=96MiB
+MemoryHigh=192M
+MemoryMax=320M
 # Hardening: the web process is unprivileged and may only write its data dir.
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -225,8 +237,14 @@ systemctl restart t11n-agent
 sleep 1
 systemctl restart t11n-panel
 
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  ufw allow "$PORT/tcp" >/dev/null && c_info "ufw: opened port $PORT"
+if command -v ufw >/dev/null; then
+  # Pre-allow SSH, HTTP(S) and the panel so turning the firewall on later never locks you out.
+  for p in $(ss -Htlnp 2>/dev/null | awk '/sshd/ {n=split($4,a,":"); print a[n]}' | sort -u) 22; do
+    ufw allow "$p/tcp" >/dev/null 2>&1 || true
+  done
+  ufw allow 80/tcp >/dev/null 2>&1 || true
+  ufw allow 443/tcp >/dev/null 2>&1 || true
+  ufw allow "$PORT/tcp" >/dev/null 2>&1 && c_info "ufw: allowed SSH, 80, 443 and panel port $PORT"
 fi
 
 # ---------------------------------------------------------------- summary
@@ -239,13 +257,28 @@ if [ "$UPGRADE" = 0 ]; then
   for _ in $(seq 1 20); do [ -f "$DATA/initial-admin-password" ] && break; sleep 0.5; done
 fi
 
+PUBLIC_IP=$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null || true)
+case "$PUBLIC_IP" in *[!0-9.]*|"") PUBLIC_IP=$SERVER_IP ;; esac
+
+B=$'\033[1m'; G=$'\033[1;32m'; C=$'\033[1;36m'; D=$'\033[2m'; R=$'\033[0m'
 echo
-c_info "t11n panel $TAG is running"
-echo "   URL:      https://$SERVER_IP:$PORT/$ENTRANCE"
+printf '%s\n' "${G}  ╭──────────────────────────────────────────────────────────────╮${R}"
+printf '%s\n' "${G}  │${R}  ${B}t11n panel $TAG is ready${R}"
+printf '%s\n' "${G}  ╰──────────────────────────────────────────────────────────────╯${R}"
+echo
+printf '  %-10s %s\n' "URL:" "${C}https://$PUBLIC_IP:$PORT/$ENTRANCE${R}"
+[ "$PUBLIC_IP" != "$SERVER_IP" ] && printf '  %-10s %s\n' "LAN URL:" "https://$SERVER_IP:$PORT/$ENTRANCE"
+printf '  %-10s %s\n' "Port:" "$PORT"
 if [ -f "$DATA/initial-admin-password" ]; then
-  echo "   User:     admin"
-  echo "   Password: $(cat "$DATA/initial-admin-password")"
-  echo "   Change it: sudo -u $USER_NAME $BIN passwd -config $ETC/config.json admin"
+  printf '  %-10s %s\n' "Username:" "${B}admin${R}"
+  printf '  %-10s %s\n' "Password:" "${B}$(cat "$DATA/initial-admin-password")${R}"
+else
+  printf '  %-10s %s\n' "Username:" "admin ${D}(password unchanged)${R}"
 fi
-echo "   The certificate is self-signed: your browser will warn once."
-echo "   Behind NAT/cloud firewall? open TCP $PORT and use the public IP."
+echo
+echo "  ${D}• Change the password after the first login (top-right menu → Change password)."
+echo "  • Show this again:        sudo t11n info"
+echo "  • Reset the password:     sudo -u $USER_NAME $BIN passwd -config $ETC/config.json admin"
+echo "  • The certificate is self-signed: your browser warns once."
+echo "  • Cloud firewall / NAT?   open TCP $PORT in your provider's dashboard.${R}"
+echo

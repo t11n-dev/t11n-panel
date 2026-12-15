@@ -1,8 +1,11 @@
 // Command t11n is the single binary of the panel.
 //
-//	t11n panel   [-config path]           web panel (unprivileged user)
-//	t11n agent   [-config path]           privileged agent (root)
-//	t11n passwd  [-config path] <user>    set a password (read from stdin)
+//	t11n panel      [-config path]          web panel (unprivileged user)
+//	t11n agent      [-config path]          privileged agent (root)
+//	t11n info       [-config path]          print URL, port and login
+//	t11n passwd     [-config path] <user>   set a password (read from stdin)
+//	t11n reset-2fa  [-config path] <user>   turn off two-factor login
+//	t11n backup     -kind app|site|db-mariadb|db-postgresql -name X [-upload] [-keep N]
 //	t11n version
 package main
 
@@ -15,6 +18,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,12 +27,17 @@ import (
 	"syscall"
 	"time"
 
+	"t11n/panel/internal/acme"
 	"t11n/panel/internal/agent"
 	"t11n/panel/internal/api"
+	"t11n/panel/internal/apps"
 	"t11n/panel/internal/auth"
+	"t11n/panel/internal/backup"
 	"t11n/panel/internal/config"
 	"t11n/panel/internal/db"
 	"t11n/panel/internal/runtime"
+	"t11n/panel/internal/sites"
+	"t11n/panel/internal/store"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=..."
@@ -43,6 +52,10 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	fl := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fl.String("config", defaultConfig, "config file")
+	kind := fl.String("kind", "", "backup kind")
+	name := fl.String("name", "", "backup target name")
+	upload := fl.Bool("upload", false, "upload backup to S3")
+	keep := fl.Int("keep", backup.DefKeep, "local backups to keep")
 	fl.Parse(args)
 
 	if cmd == "version" {
@@ -61,11 +74,21 @@ func main() {
 		err = runPanel(ctx, cfg)
 	case "agent":
 		err = runAgent(ctx, cfg)
+	case "info":
+		err = runInfo(cfg)
 	case "passwd":
 		if fl.NArg() != 1 {
 			usage()
 		}
 		err = runPasswd(ctx, cfg, fl.Arg(0))
+	case "reset-2fa":
+		if fl.NArg() != 1 {
+			usage()
+		}
+		err = runReset2FA(ctx, cfg, fl.Arg(0))
+	case "backup":
+		_, err = backup.Create(ctx, backup.Req{Kind: *kind, Name: *name, Upload: *upload, Keep: *keep},
+			func(l string) { fmt.Println(time.Now().Format("2006-01-02 15:04:05"), l) })
 	default:
 		usage()
 	}
@@ -75,7 +98,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: t11n panel|agent|passwd <user>|version [-config path]")
+	fmt.Fprintln(os.Stderr, "usage: t11n panel|agent|info|passwd <user>|reset-2fa <user>|backup|version [-config path]")
 	os.Exit(2)
 }
 
@@ -86,8 +109,15 @@ func fatal(err error) {
 
 func runAgent(ctx context.Context, cfg config.Config) error {
 	reg := runtime.NewRegistry(runtime.Paths{ToolsDir: cfg.ToolsDir, RuntimesDir: cfg.RuntimesDir})
+	if err := os.MkdirAll(agent.StageDir(cfg), 0o700); err != nil {
+		return err
+	}
+	if cfg.PanelUID >= 0 {
+		os.Chown(agent.StageDir(cfg), cfg.PanelUID, cfg.PanelGID)
+	}
 	srv := agent.NewServer(cfg.AgentSocket, cfg.PanelUID, cfg.PanelGID)
-	agent.RegisterOps(srv, reg)
+	agent.RegisterOps(srv, agent.Deps{Cfg: cfg, Reg: reg, Apps: &apps.Manager{Runtimes: reg}, Version: version})
+	go acme.RenewLoop(ctx, func() { sites.Reload(context.Background()) })
 	return srv.Serve(ctx)
 }
 
@@ -108,39 +138,52 @@ func loadSecret(dataDir string) ([]byte, error) {
 	return b, os.WriteFile(p, b, 0o600)
 }
 
-func openStore(ctx context.Context, cfg config.Config) (*auth.Store, func(), error) {
+type stores struct {
+	auth  *auth.Store
+	store *store.Store
+	close func()
+}
+
+func openStores(ctx context.Context, cfg config.Config) (stores, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return nil, nil, err
+		return stores{}, err
 	}
 	d, err := db.Open(ctx, cfg.DataDir)
 	if err != nil {
-		return nil, nil, err
+		return stores{}, err
 	}
-	return &auth.Store{DB: d}, func() { d.Close() }, nil
+	return stores{auth: &auth.Store{DB: d}, store: &store.Store{DB: d}, close: func() { d.Close() }}, nil
 }
 
 func runPanel(ctx context.Context, cfg config.Config) error {
-	store, closeDB, err := openStore(ctx, cfg)
+	st, err := openStores(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer closeDB()
+	defer st.close()
 	secret, err := loadSecret(cfg.DataDir)
 	if err != nil {
 		return err
 	}
-	if err := ensureAdmin(ctx, cfg, store); err != nil {
+	if err := ensureAdmin(ctx, cfg, st.auth); err != nil {
 		return err
 	}
+	stage := agent.StageDir(cfg)
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		return err
+	}
+	cleanStage(stage, 0)
+	st.store.MarkStaleDeploys(ctx)
 
-	srv := api.New(ctx, cfg, secret, store, &agent.Client{Socket: cfg.AgentSocket})
+	srv := api.New(ctx, api.Options{Config: cfg, Version: version, Secret: secret, Auth: st.auth, Store: st.store,
+		Agent: &agent.Client{Socket: cfg.AgentSocket}})
 	hs := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		// No WriteTimeout: task logs are streamed over SSE.
+		MaxHeaderBytes:    64 << 10,
+		// No ReadTimeout/WriteTimeout: large uploads, SSE and the terminal are long-lived.
 	}
 
 	go func() {
@@ -151,7 +194,9 @@ func runPanel(ctx context.Context, cfg config.Config) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				store.PurgeExpired(ctx)
+				st.auth.PurgeExpired(ctx)
+				st.store.PruneAudit(ctx)
+				cleanStage(stage, 6*time.Hour)
 			}
 		}
 	}()
@@ -174,15 +219,25 @@ func runPanel(ctx context.Context, cfg config.Config) error {
 	return err
 }
 
+// cleanStage removes leftover staged transfers older than age.
+func cleanStage(dir string, age time.Duration) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) >= age {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // ensureAdmin creates "admin" with a random password on first start and
 // writes it to a root/panel-only file (never to the log).
-func ensureAdmin(ctx context.Context, cfg config.Config, store *auth.Store) error {
-	n, err := store.UserCount(ctx)
+func ensureAdmin(ctx context.Context, cfg config.Config, a *auth.Store) error {
+	n, err := a.UserCount(ctx)
 	if err != nil || n > 0 {
 		return err
 	}
 	pw := auth.RandomToken(15)
-	if err := store.SetPassword(ctx, "admin", pw); err != nil {
+	if err := a.SetPassword(ctx, "admin", pw); err != nil {
 		return err
 	}
 	p := filepath.Join(cfg.DataDir, "initial-admin-password")
@@ -193,25 +248,73 @@ func ensureAdmin(ctx context.Context, cfg config.Config, store *auth.Store) erro
 	return nil
 }
 
-func runPasswd(ctx context.Context, cfg config.Config, user string) error {
-	store, closeDB, err := openStore(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	defer closeDB()
+func readPassword() (string, error) {
 	fmt.Fprint(os.Stderr, "New password: ")
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && line == "" {
-		return err
+		return "", err
 	}
 	pw := strings.TrimRight(line, "\r\n")
 	if len(pw) < 10 {
-		return errors.New("password must be at least 10 characters")
+		return "", errors.New("password must be at least 10 characters")
 	}
-	if err := store.SetPassword(ctx, user, pw); err != nil {
+	return pw, nil
+}
+
+func runPasswd(ctx context.Context, cfg config.Config, user string) error {
+	st, err := openStores(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	pw, err := readPassword()
+	if err != nil {
+		return err
+	}
+	if err := st.auth.SetPassword(ctx, user, pw); err != nil {
 		return err
 	}
 	os.Remove(filepath.Join(cfg.DataDir, "initial-admin-password"))
 	fmt.Fprintln(os.Stderr, "password updated, sessions of", user, "ended")
+	return nil
+}
+
+func runReset2FA(ctx context.Context, cfg config.Config, user string) error {
+	st, err := openStores(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	res, err := st.auth.DB.ExecContext(ctx, `UPDATE users SET totp_secret = '' WHERE username = ?`, user)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("no user %q", user)
+	}
+	fmt.Fprintln(os.Stderr, "two-factor login disabled for", user)
+	return nil
+}
+
+// runInfo prints how to reach the panel (run as root on the server).
+func runInfo(cfg config.Config) error {
+	ip := "SERVER_IP"
+	if c, err := net.Dial("udp", "1.1.1.1:53"); err == nil { // no packet is sent
+		ip = c.LocalAddr().(*net.UDPAddr).IP.String()
+		c.Close()
+	}
+	scheme := "http"
+	if cfg.TLSCert != "" {
+		scheme = "https"
+	}
+	fmt.Printf("\n  t11n panel %s\n\n", version)
+	fmt.Printf("  URL:       %s://%s:%d/%s\n", scheme, ip, cfg.Port(), cfg.Entrance)
+	fmt.Printf("  Port:      %d\n", cfg.Port())
+	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "initial-admin-password")); err == nil {
+		fmt.Printf("  Username:  admin\n  Password:  %s\n", strings.TrimSpace(string(b)))
+	} else {
+		fmt.Printf("  Username:  admin  (password was changed; reset: t11n passwd admin)\n")
+	}
+	fmt.Println()
 	return nil
 }

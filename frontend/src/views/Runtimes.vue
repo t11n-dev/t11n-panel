@@ -1,175 +1,171 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import {
-  NCard, NTabs, NTabPane, NTable, NButton, NSelect, NSpace, NTag, NAlert, NModal, NEmpty, NSpin,
-  useDialog, useMessage,
-} from 'naive-ui'
-import { api } from '../api'
-import type { RuntimeInfo, RuntimeVersion, Task } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { NButton, NCard, NSelect, NTag, NSpin, NAlert, NSkeleton } from 'naive-ui'
+import { Cpu, Download, Trash2, Check } from 'lucide-vue-next'
+import PageHeader from '../components/PageHeader.vue'
+import RuntimeBadge from '../components/RuntimeBadge.vue'
+import CopyField from '../components/CopyField.vue'
+import { get, post } from '../api'
+import type { RtVersion } from '../types'
+import { useUi } from '../composables/ui'
 import { t } from '../i18n'
 
-const message = useMessage()
-const dialog = useDialog()
+interface Provider { name: string; title: string; backend: string; available: boolean; hint?: string }
 
-const providers = ref<RuntimeInfo[]>([])
+const { task, confirm } = useUi()
+const providers = ref<Provider[] | null>(null)
+const installedAll = ref<Record<string, RtVersion[]>>({})
 const current = ref('')
-const installed = ref<RuntimeVersion[]>([])
 const remote = ref<string[]>([])
-const selected = ref<string | null>(null)
-const loading = ref(false)
-const error = ref('')
+const loadingRemote = ref(false)
+const pick = ref<string | null>(null)
 
-// install/uninstall log modal
-const showLog = ref(false)
-const logTitle = ref('')
-const logLines = ref<string[]>([])
-const logStatus = ref<Task['status']>('running')
-const logBox = ref<HTMLElement>()
-let es: EventSource | null = null
-
-async function loadProviders() {
-  try {
-    providers.value = await api<RuntimeInfo[]>('/runtimes')
-    if (!current.value && providers.value.length) await select(providers.value[0]!.name)
-  } catch (e) {
-    error.value = (e as Error).message
-  }
+async function load() {
+  const [p, i] = await Promise.all([get<Provider[]>('/runtimes').catch(() => []), get<Record<string, RtVersion[]>>('/runtimes/installed').catch(() => ({}))])
+  providers.value = p
+  installedAll.value = i ?? {}
+  if (!current.value && p.length) select(p[0]!.name)
 }
+onMounted(load)
+
+const cur = computed(() => providers.value?.find((p) => p.name === current.value))
+const installed = computed(() => installedAll.value[current.value] ?? [])
 
 async function select(name: string) {
   current.value = name
-  installed.value = []
   remote.value = []
-  selected.value = null
-  error.value = ''
-  const p = providers.value.find((x) => x.name === name)
-  if (!p?.available) return
-  loading.value = true
-  try {
-    const [i, r] = await Promise.all([
-      api<RuntimeVersion[] | null>(`/runtimes/${name}/installed`),
-      api<string[] | null>(`/runtimes/${name}/remote`),
-    ])
-    installed.value = i ?? []
-    remote.value = r ?? []
-  } catch (e) {
-    error.value = (e as Error).message
-  } finally {
-    loading.value = false
-  }
+  pick.value = null
+  if (!providers.value?.find((p) => p.name === name)?.available) return
+  loadingRemote.value = true
+  remote.value = (await get<string[] | null>(`/runtimes/${name}/remote`).catch(() => [])) ?? []
+  loadingRemote.value = false
+  pick.value = remote.value.find((v) => !installed.value.some((i) => i.version.startsWith(v))) ?? remote.value[0] ?? null
 }
-
-function follow(task: Task) {
-  es?.close()
-  logTitle.value = task.title
-  logLines.value = []
-  logStatus.value = 'running'
-  showLog.value = true
-  es = new EventSource(`/api/tasks/${task.id}/events`)
-  es.addEventListener('log', (ev) => {
-    logLines.value.push(JSON.parse((ev as MessageEvent).data))
-    nextTick(() => logBox.value?.scrollTo({ top: logBox.value.scrollHeight }))
-  })
-  es.addEventListener('done', (ev) => {
-    const t = JSON.parse((ev as MessageEvent).data) as Task
-    logStatus.value = t.status
-    if (t.status === 'failed') logLines.value.push('✗ ' + (t.error ?? 'failed'))
-    es?.close()
-    select(current.value)
-  })
+async function install() {
+  if (!pick.value) return
+  await task(() => post(`/runtimes/${current.value}/install`, { version: pick.value }), t('rt.installed', { v: `${cur.value?.title} ${pick.value}` }))
+  load()
 }
-
-async function run(action: 'install' | 'uninstall', version: string) {
-  try {
-    const task = await api<Task>(`/runtimes/${current.value}/${action}`, { method: 'POST', body: { version } })
-    follow(task)
-  } catch (e) {
-    message.error((e as Error).message)
-  }
+async function uninstall(v: RtVersion) {
+  if (!(await confirm({ title: t('rt.uninstallTitle'), content: t('rt.uninstallConfirm', { v: `${cur.value?.title} ${v.version}` }), danger: true, ok: t('rt.uninstall') }))) return
+  await task(() => post(`/runtimes/${current.value}/uninstall`, { version: v.version }), t('rt.removed'))
+  load()
 }
-
-function confirmUninstall(v: string) {
-  dialog.warning({
-    title: t('rt.confirmTitle'),
-    content: t('rt.confirmBody', { name: current.value, version: v }),
-    positiveText: t('rt.remove'),
-    negativeText: t('common.cancel'),
-    onPositiveClick: () => run('uninstall', v),
-  })
-}
-
-onMounted(loadProviders)
-onUnmounted(() => es?.close())
 </script>
 
 <template>
-  <n-card title="Runtimes">
-    <n-tabs type="line" :value="current" @update:value="select">
-      <n-tab-pane v-for="p in providers" :key="p.name" :name="p.name" :tab="p.title">
-        <n-alert v-if="!p.available" type="warning" :title="t('rt.notReady', { name: p.title })">
-          {{ p.hint }}
-        </n-alert>
-        <template v-else>
-          <n-space align="center" style="margin-bottom: 16px">
-            <n-select
-              v-model:value="selected"
-              filterable
-              tag
-              :placeholder="t('rt.pickVersion')"
-              :options="remote.map((v) => ({ label: v, value: v }))"
-              style="width: 260px"
-            />
-            <n-button type="primary" :disabled="!selected" @click="run('install', selected!)">{{ t('rt.install') }}</n-button>
-            <n-tag size="small" :bordered="false">{{ p.backend }}</n-tag>
-          </n-space>
-          <n-alert v-if="error" type="error" style="margin-bottom: 12px">{{ error }}</n-alert>
-          <n-spin :show="loading">
-            <n-table v-if="installed.length" size="small" :single-line="false">
-              <thead>
-                <tr>
-                  <th>{{ t('rt.version') }}</th>
-                  <th>{{ t('rt.path') }}</th>
-                  <th style="width: 100px"></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="v in installed" :key="v.version">
-                  <td>{{ v.version }}</td>
-                  <td><code>{{ v.path }}</code></td>
-                  <td>
-                    <n-button size="small" tertiary type="error" @click="confirmUninstall(v.version)">{{ t('rt.remove') }}</n-button>
-                  </td>
-                </tr>
-              </tbody>
-            </n-table>
-            <n-empty v-else :description="t('rt.empty')" />
-          </n-spin>
-        </template>
-      </n-tab-pane>
-    </n-tabs>
-  </n-card>
+  <div class="page">
+    <PageHeader :title="t('nav.runtimes')" :subtitle="t('rt.subtitle')" :icon="Cpu" />
 
-  <n-modal v-model:show="showLog" preset="card" :title="logTitle" style="max-width: 860px">
-    <pre ref="logBox" class="log">{{ logLines.join('\n') }}</pre>
-    <template #footer>
-      <n-tag :type="logStatus === 'success' ? 'success' : logStatus === 'failed' ? 'error' : 'info'">
-        {{ logStatus }}
-      </n-tag>
-    </template>
-  </n-modal>
+    <div class="rt-layout">
+      <div class="rt-list">
+        <template v-if="!providers"><n-skeleton v-for="i in 6" :key="i" height="58px" style="border-radius: 12px" /></template>
+        <div v-for="p in providers ?? []" :key="p.name" class="rt-item" :class="{ on: current === p.name }" @click="select(p.name)">
+          <RuntimeBadge :name="p.name" :size="36" />
+          <div class="grow">
+            <b>{{ p.title }}</b>
+            <div class="muted small">{{ p.backend }}</div>
+          </div>
+          <n-tag v-if="installedAll[p.name]?.length" size="small" round :bordered="false" type="success">{{ installedAll[p.name]!.length }}</n-tag>
+        </div>
+      </div>
+
+      <div v-if="cur" class="stack" style="gap: 16px">
+        <n-card>
+          <div class="row" style="gap: 16px">
+            <RuntimeBadge :name="cur.name" :size="54" />
+            <div class="grow">
+              <h2 style="margin: 0; font-size: 20px">{{ cur.title }}</h2>
+              <div class="muted small">{{ t('rt.managedBy', { b: cur.backend }) }} · <span class="mono">/opt/t11n/runtimes</span></div>
+            </div>
+          </div>
+          <n-alert v-if="!cur.available" type="warning" :show-icon="false" style="margin-top: 16px">{{ cur.hint || t('rt.unavailable') }}</n-alert>
+          <div v-else class="install-row">
+            <n-select v-model:value="pick" :options="remote.map((v) => ({ label: v, value: v }))" :loading="loadingRemote" filterable :placeholder="t('rt.chooseVersion')" style="max-width: 260px" />
+            <n-button type="primary" :disabled="!pick" @click="install"><Download :size="15" style="margin-right: 6px" />{{ t('common.install') }}</n-button>
+          </div>
+        </n-card>
+
+        <n-card :title="t('rt.installedVersions')">
+          <div v-if="!installed.length" class="muted small">{{ t('rt.none') }}</div>
+          <div v-for="v in installed" :key="v.version" class="ver">
+            <div class="ver-badge"><Check :size="14" /></div>
+            <div class="grow" style="min-width: 0">
+              <b class="mono">{{ v.version }}</b>
+              <div class="muted small mono truncate">{{ v.path }}</div>
+            </div>
+            <n-button size="small" quaternary type="error" @click="uninstall(v)"><Trash2 :size="15" /></n-button>
+          </div>
+          <div v-if="installed.length" style="margin-top: 16px">
+            <div class="label" style="margin-bottom: 6px">{{ t('rt.useInShell') }}</div>
+            <CopyField :value="`export PATH=${installed[0]!.path}:$PATH`" />
+          </div>
+        </n-card>
+      </div>
+      <n-spin v-else-if="!providers" />
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.log {
-  background: #0d1117;
-  color: #c9d1d9;
-  padding: 12px;
-  border-radius: 6px;
-  height: 420px;
-  overflow: auto;
-  font-size: 12px;
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
+.rt-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.rt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rt-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.rt-item:hover {
+  background: var(--surface-2);
+}
+.rt-item.on {
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: 0 6px 20px -12px var(--glow);
+}
+.install-row {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.ver {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ver:last-of-type {
+  border-bottom: none;
+}
+.ver-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, #10b981 15%, transparent);
+  color: #10b981;
+}
+@media (max-width: 900px) {
+  .rt-layout {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

@@ -50,3 +50,13 @@ func (l *Limiter) Reset(key string) {
 	defer l.mu.Unlock()
 	delete(l.fails, key)
 }
+
+// Sweep drops expired entries (called periodically to bound memory).
+func (l *Limiter) Sweep() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	for k := range l.fails {
+		l.prune(k, now)
+	}
+}

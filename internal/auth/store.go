@@ -123,3 +123,48 @@ func (s *Store) Audit(ctx context.Context, userID int64, action, target, ip stri
 		userID, action, target, ip, time.Now().Unix())
 	return err
 }
+
+// --- 2FA & account ------------------------------------------------------
+
+func (s *Store) TOTPSecret(ctx context.Context, userID int64) (string, error) {
+	var sec string
+	err := s.DB.QueryRowContext(ctx, `SELECT totp_secret FROM users WHERE id = ?`, userID).Scan(&sec)
+	return sec, err
+}
+
+func (s *Store) SetTOTPSecret(ctx context.Context, userID int64, secret string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE users SET totp_secret = ? WHERE id = ?`, secret, userID)
+	return err
+}
+
+// CheckPassword verifies a user's current password.
+func (s *Store) CheckPassword(ctx context.Context, userID int64, pw string) (bool, error) {
+	var hash string
+	if err := s.DB.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&hash); err != nil {
+		return false, err
+	}
+	return VerifyPassword(pw, hash)
+}
+
+// ChangePassword sets a new password and ends every other session.
+func (s *Store) ChangePassword(ctx context.Context, userID int64, pw, keepToken string) error {
+	hash, err := HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+		return err
+	}
+	return s.RevokeOtherSessions(ctx, userID, keepToken)
+}
+
+func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keepToken string) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, hashToken(keepToken))
+	return err
+}
+
+func (s *Store) SessionCount(ctx context.Context, userID int64) int {
+	var n int
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id = ? AND expires_at > ?`, userID, time.Now().Unix()).Scan(&n)
+	return n
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"sort"
 	"sync"
 	"time"
 )
@@ -139,4 +140,33 @@ func (t *Task) Snapshot() Task {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return Task{ID: t.ID, Title: t.Title, Status: t.Status, Error: t.Error, Started: t.Started, Finished: t.Finished}
+}
+
+// Lines returns a copy of the log so far.
+func (t *Task) Lines() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.lines...)
+}
+
+// Done is closed when the task finishes.
+func (t *Task) Done() <-chan struct{} { return t.done }
+
+// List returns recent tasks, newest first.
+func (m *Manager) List() []Task {
+	m.mu.Lock()
+	ts := make([]*Task, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		ts = append(ts, t)
+	}
+	m.mu.Unlock()
+	res := make([]Task, 0, len(ts))
+	for _, t := range ts {
+		res = append(res, t.Snapshot())
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].Started.After(res[j].Started) })
+	if len(res) > 30 {
+		res = res[:30]
+	}
+	return res
 }

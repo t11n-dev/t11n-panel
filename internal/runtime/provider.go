@@ -32,7 +32,31 @@ type Provider interface {
 	ListInstalled(ctx context.Context) ([]Version, error)
 	Install(ctx context.Context, version string, log LogFunc) error
 	Uninstall(ctx context.Context, version string, log LogFunc) error
+	// Env returns the PATH entries and variables that select this version
+	// for an app or a build.
+	Env(ctx context.Context, version string) (RunEnv, error)
 }
+
+// RunEnv selects a runtime version for a process.
+type RunEnv struct {
+	Path []string `json:"path"`
+	Vars []string `json:"vars,omitempty"`
+}
+
+// Env resolves a runtime version. name "" or "none" means no runtime.
+func (r *Registry) Env(ctx context.Context, name, version string) (RunEnv, error) {
+	if name == "" || name == "none" {
+		return RunEnv{}, nil
+	}
+	p, err := r.Get(name)
+	if err != nil {
+		return RunEnv{}, err
+	}
+	return p.Env(ctx, version)
+}
+
+// Names lists provider names in display order.
+func (r *Registry) Names() []string { return append([]string(nil), r.order...) }
 
 // Registry holds providers in display order. Install/Uninstall on the same
 // provider are serialized (apt and rustup take global locks).
@@ -53,7 +77,7 @@ func NewRegistry(p Paths) *Registry {
 	r.add("python", newUV(p))
 	r.add("go", newMise(p, "go", "Go"))
 	r.add("rust", newRustup(p))
-	r.add("php", newAptPHP())
+	r.add("php", newAptPHP(p))
 	r.add("bun", newMise(p, "bun", "Bun"))
 	r.add("deno", newMise(p, "deno", "Deno"))
 	return r

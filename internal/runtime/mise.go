@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 )
@@ -12,13 +14,14 @@ import (
 type mise struct {
 	tool, title string
 	bin         string
+	home        string
 	env         []string
 }
 
 func newMise(p Paths, tool, title string) *mise {
 	home := filepath.Join(p.RuntimesDir, "mise")
 	return &mise{
-		tool: tool, title: title,
+		tool: tool, title: title, home: home,
 		bin: filepath.Join(p.ToolsDir, "mise"),
 		env: []string{
 			"MISE_DATA_DIR=" + home,
@@ -87,4 +90,18 @@ func (m *mise) Uninstall(ctx context.Context, v string, log LogFunc) error {
 		return err
 	}
 	return run(ctx, m.env, log, m.bin, "uninstall", m.tool+"@"+v)
+}
+
+func (m *mise) Env(ctx context.Context, v string) (RunEnv, error) {
+	if err := checkVersion(genericVersion, v); err != nil {
+		return RunEnv{}, err
+	}
+	dir := filepath.Join(m.home, "installs", m.tool, v)
+	if _, err := os.Stat(dir); err != nil {
+		return RunEnv{}, fmt.Errorf("%s %s is not installed", m.title, v)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "bin")); err == nil && st.IsDir() {
+		return RunEnv{Path: []string{filepath.Join(dir, "bin")}}, nil
+	}
+	return RunEnv{Path: []string{dir}}, nil
 }
