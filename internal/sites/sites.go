@@ -98,7 +98,7 @@ func poolPath(v, site string) string {
 	return filepath.Join("/etc/php", v, "fpm", "pool.d", "t11n-"+site+".conf")
 }
 
-const common = `# Managed by t11n panel.
+const common = `# Managed by T11N Panel.
 map $http_upgrade $t11n_connection_upgrade {
     default upgrade;
     ''      close;
@@ -106,7 +106,7 @@ map $http_upgrade $t11n_connection_upgrade {
 server_tokens off;
 `
 
-var tmpl = template.Must(template.New("site").Parse(`# Managed by t11n panel. Do not edit: changes are overwritten.
+var tmpl = template.Must(template.New("site").Parse(`# Managed by T11N Panel. Do not edit: changes are overwritten.
 {{- define "body"}}
     client_max_body_size {{.MaxBodyMB}}m;
     access_log /var/log/nginx/t11n-{{.Name}}.access.log;
@@ -195,7 +195,7 @@ func render(s Spec, hasCert bool) ([]byte, error) {
 	return b.Bytes(), err
 }
 
-const poolTmpl = `; Managed by t11n panel.
+const poolTmpl = `; Managed by T11N Panel.
 [t11n-%[1]s]
 user = %[2]s
 group = %[2]s

@@ -58,7 +58,7 @@ const features = [
           <li v-for="f in features" :key="f.key"><component :is="f.icon" :size="18" />{{ t(f.key) }}</li>
         </ul>
       </div>
-      <div class="foot">© t11n panel</div>
+      <div class="foot">© T11N Panel</div>
     </aside>
 
     <main class="form-side">

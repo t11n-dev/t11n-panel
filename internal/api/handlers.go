@@ -168,7 +168,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) totpSetup(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
-	key, err := totp.Generate(totp.GenerateOpts{Issuer: "t11n panel", AccountName: sess.User.Username})
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "T11N Panel", AccountName: sess.User.Username})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal error")
 		return

@@ -307,7 +307,7 @@ func runInfo(cfg config.Config) error {
 	if cfg.TLSCert != "" {
 		scheme = "https"
 	}
-	fmt.Printf("\n  t11n panel %s\n\n", version)
+	fmt.Printf("\n  T11N Panel %s\n\n", version)
 	fmt.Printf("  URL:       %s://%s:%d/%s\n", scheme, ip, cfg.Port(), cfg.Entrance)
 	fmt.Printf("  Port:      %d\n", cfg.Port())
 	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "initial-admin-password")); err == nil {

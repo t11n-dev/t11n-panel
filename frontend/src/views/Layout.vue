@@ -140,7 +140,7 @@ function openTask(x: TaskRef) {
         <RouterLink v-if="latest" to="/settings?tab=panel" class="update">
           <ArrowUpCircle :size="16" /> {{ t('update.available', { v: latest }) }}
         </RouterLink>
-        <div class="muted small">t11n {{ session.version || 'dev' }}</div>
+        <div class="muted small">T11N Panel {{ session.version || 'dev' }}</div>
       </div>
     </n-layout-sider>
 

@@ -156,7 +156,7 @@ func envFileQuote(s string) string {
 
 func (m *Manager) unitFile(s Spec, env []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Managed by t11n panel. Do not edit: changes are overwritten.\n")
+	fmt.Fprintf(&b, "# Managed by T11N Panel. Do not edit: changes are overwritten.\n")
 	fmt.Fprintf(&b, "[Unit]\nDescription=t11n app %s\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=60\nStartLimitBurst=10\n\n", s.Name)
 	fmt.Fprintf(&b, "[Service]\nType=simple\nUser=%s\nGroup=%s\n", UserName(s.Name), UserName(s.Name))
 	fmt.Fprintf(&b, "WorkingDirectory=%s\n", filepath.Join(Dir(s.Name), "current"))

@@ -18,7 +18,7 @@ withDefaults(defineProps<{ size?: number; wordmark?: boolean }>(), { size: 32, w
       />
       <circle cx="48.5" cy="15.5" r="4.5" fill="#fff" fill-opacity=".9" />
     </svg>
-    <span v-if="wordmark" class="word">t11n<span class="dim">panel</span></span>
+    <span v-if="wordmark" class="word">T11N<span class="dim">Panel</span></span>
   </span>
 </template>
 
@@ -29,9 +29,9 @@ withDefaults(defineProps<{ size?: number; wordmark?: boolean }>(), { size: 32, w
   gap: 10px;
 }
 .word {
-  font-weight: 750;
+  font-weight: 800;
   font-size: 18px;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.01em;
 }
 .dim {
   font-weight: 500;

@@ -207,7 +207,7 @@ function onTab(v: string) {
           <div class="row" style="gap: 20px; align-items: flex-start">
             <AppLogo :size="56" :wordmark="false" />
             <div class="grow">
-              <h2>t11n panel <span class="muted mono" style="font-size: 15px">{{ upd.current || s?.version }}</span></h2>
+              <h2>T11N Panel <span class="muted mono" style="font-size: 15px">{{ upd.current || s?.version }}</span></h2>
               <div v-if="upd.loading" class="row muted small"><n-spin :size="14" />{{ t('update.checking') }}</div>
               <template v-else-if="hasUpdate && upd.latest">
                 <div class="new"><Sparkles :size="16" />{{ t('update.available', { v: upd.latest.tag }) }} · <span class="muted">{{ formatDate(upd.latest.published) }}</span></div>

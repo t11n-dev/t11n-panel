@@ -1,4 +1,4 @@
-# t11n panel
+# T11N Panel
 
 A lightweight control panel for a personal Linux VPS: system monitoring, language runtime management (Node.js, Python, Go, Rust, PHP, Bun, Deno), and — on the roadmap — apps, websites, databases and Docker.
 
@@ -47,7 +47,7 @@ Installed packages (nginx, MariaDB, PostgreSQL, Docker…) are never removed.
 ## Architecture
 
 ```
-Vue SPA ──HTTPS──► t11n panel   (user t11n, systemd-hardened, writes only /var/lib/t11n)
+Vue SPA ──HTTPS──► T11N Panel   (user t11n, systemd-hardened, writes only /var/lib/t11n)
                         │  Unix socket /run/t11n/agent.sock (peer uid checked via SO_PEERCRED)
                         ▼
                    t11n agent   (root; runs only registered operations with validated params)

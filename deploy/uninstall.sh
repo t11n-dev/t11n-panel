@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# t11n panel uninstaller.
+# T11N Panel uninstaller.
 #
 #   curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo bash
 #
@@ -58,6 +58,6 @@ userdel t11n 2>/dev/null || true
 systemctl daemon-reload
 
 echo
-say "t11n panel has been removed."
+say "T11N Panel has been removed."
 [ "$PURGE" = 1 ] || echo "   Apps, websites and backups were kept. Run with T11N_PURGE=1 to remove them too."
 echo "   Installed packages (nginx, ufw, databases, Docker…) were not touched."

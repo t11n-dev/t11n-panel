@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# t11n panel installer / upgrader. Re-running it upgrades in place and keeps
+# T11N Panel installer / upgrader. Re-running it upgrades in place and keeps
 # the config, database and installed runtimes.
 #
 #   curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/install.sh | sudo bash
@@ -180,7 +180,7 @@ ENTRANCE=$(jq -r '.entrance' "$ETC/config.json")
 # ---------------------------------------------------------------- systemd
 cat > /etc/systemd/system/t11n-agent.service <<'EOF'
 [Unit]
-Description=t11n panel agent (privileged)
+Description=T11N Panel agent (privileged)
 After=network-online.target
 Wants=network-online.target
 
@@ -199,7 +199,7 @@ EOF
 
 cat > /etc/systemd/system/t11n-panel.service <<'EOF'
 [Unit]
-Description=t11n panel (web)
+Description=T11N Panel (web)
 After=network-online.target t11n-agent.service
 Wants=network-online.target t11n-agent.service
 
@@ -263,7 +263,7 @@ case "$PUBLIC_IP" in *[!0-9.]*|"") PUBLIC_IP=$SERVER_IP ;; esac
 B=$'\033[1m'; G=$'\033[1;32m'; C=$'\033[1;36m'; D=$'\033[2m'; R=$'\033[0m'
 echo
 printf '%s\n' "${G}  ╭──────────────────────────────────────────────────────────────╮${R}"
-printf '%s\n' "${G}  │${R}  ${B}t11n panel $TAG is ready${R}"
+printf '%s\n' "${G}  │${R}  ${B}T11N Panel $TAG is ready${R}"
 printf '%s\n' "${G}  ╰──────────────────────────────────────────────────────────────╯${R}"
 echo
 printf '  %-10s %s\n' "URL:" "${C}https://$PUBLIC_IP:$PORT/$ENTRANCE${R}"

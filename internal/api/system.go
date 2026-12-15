@@ -677,5 +677,5 @@ func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusAccepted, s.startTask(r, "Update t11n panel", "update.apply", nil, "panel.update", s.version))
+	writeJSON(w, http.StatusAccepted, s.startTask(r, "Update T11N Panel", "update.apply", nil, "panel.update", s.version))
 }

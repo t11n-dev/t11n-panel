@@ -74,7 +74,7 @@ func Apply(ctx context.Context, jobs []Job) error {
 		return err
 	}
 	var b strings.Builder
-	b.WriteString("# Managed by t11n panel. Do not edit: changes are overwritten.\n")
+	b.WriteString("# Managed by T11N Panel. Do not edit: changes are overwritten.\n")
 	b.WriteString("SHELL=/bin/bash\nPATH=/opt/t11n/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\n")
 	for _, j := range jobs {
 		if err := j.Validate(); err != nil {
