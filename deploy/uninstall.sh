@@ -97,20 +97,41 @@ if [ "${#PKGS[@]}" -gt 0 ] && command -v apt-get >/dev/null; then
       for p in "${CAND[@]}"; do case "$p" in "${s%.*}"|"${s%.*}"-*|docker-ce|containerd.io) systemctl stop "$s" >/dev/null 2>&1 || true; break ;; esac; done
     done
     if added ufw; then ufw --force disable >/dev/null 2>&1 || true; fi
-    # Simulate first. If removing a package would also remove something we did
-    # not install, that package is in use by your own software: keep it.
-    removes() { apt-get -s remove "$@" 2>/dev/null | awk '$1 == "Remv" || $1 == "Inst" {print $2}' | sort -u; }
-    GONE=("${CAND[@]}")
-    while [ "${#GONE[@]}" -gt 0 ]; do
-      MINE=$(printf '%s\n' "${GONE[@]}" | sort -u)
-      [ -n "$(comm -23 <(removes "${GONE[@]}") <(echo "$MINE"))" ] || break
-      NEXT=()
-      for p in "${GONE[@]}"; do
-        [ -n "$(comm -23 <(removes "$p") <(echo "$MINE"))" ] || NEXT+=("$p")
-      done
-      [ "${#NEXT[@]}" -lt "${#GONE[@]}" ] || { GONE=(); break; }
-      GONE=("${NEXT[@]}")
-    done
+    # Software we did not install may depend on packages we did: follow the
+    # dependencies of everything else on the system and keep what it reaches.
+    mapfile -t GONE < <(dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Pre-Depends}, ${Depends}\t${Provides}\n' | awk -F'\t' '
+      NR == FNR { mine[$1] = 1; next }
+      $1 !~ /^i/ { next }
+      {
+        have[$2] = 1; deps[$2] = $3
+        n = split($4, v, /, */)
+        for (i = 1; i <= n; i++) { sub(/[ (:].*/, "", v[i]); if (v[i] != "" && !(v[i] in prov)) prov[v[i]] = $2 }
+        if (!($2 in mine)) { keep[$2] = 1; todo[++top] = $2 }
+      }
+      END {
+        while (top > 0) {
+          n = split(deps[todo[top--]], d, /, */)
+          for (i = 1; i <= n; i++) {
+            m = split(d[i], alt, / *\| */)
+            for (j = 1; j <= m; j++) {
+              q = alt[j]; gsub(/^ +/, "", q); sub(/[ (:].*/, "", q)
+              if (!(q in have)) q = prov[q]
+              if (q == "") continue
+              if (!(q in keep)) { keep[q] = 1; todo[++top] = q }
+              break
+            }
+          }
+        }
+        for (q in mine) if ((q in have) && !(q in keep)) print q
+      }' <(printf '%s\n' "${CAND[@]}") - | sort)
+    # Double-check with apt before touching anything.
+    if [ "${#GONE[@]}" -gt 0 ]; then
+      EXTRA=$(comm -23 <(apt-get -s remove "${GONE[@]}" 2>/dev/null | awk '$1 == "Remv" {print $2}' | sort -u) <(printf '%s\n' "${GONE[@]}" | sort -u) | tr '\n' ' ')
+      if [ -n "$EXTRA" ]; then
+        warn "Packages were left installed: removing them would also remove $EXTRA"
+        GONE=()
+      fi
+    fi
     VERB=purge
     [ "$KEEP" = 1 ] && VERB=remove
     if [ "${#GONE[@]}" -gt 0 ]; then
@@ -178,4 +199,4 @@ done
 echo
 }
 
-main "$@"
+main "$@"; exit

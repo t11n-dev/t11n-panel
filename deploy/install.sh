@@ -300,4 +300,4 @@ echo "  • Cloud firewall / NAT?   open TCP $PORT in your provider's dashboard.
 echo
 }
 
-main "$@"
+main "$@"; exit
