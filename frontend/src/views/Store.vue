@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NButton, NCard, NModal, NForm, NFormItem, NInput, NCheckbox, NSkeleton, NTag, NTabs, NTab } from 'naive-ui'
-import { Store, Trash2, ArrowRight, Zap } from 'lucide-vue-next'
+import { NButton, NCard, NModal, NForm, NFormItem, NInput, NCheckbox, NSkeleton, NTabs, NTab } from 'naive-ui'
+import { Store, Trash2, ArrowRight, Zap, CircleCheck, Circle } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import RuntimeBadge from '../components/RuntimeBadge.vue'
@@ -93,6 +93,60 @@ async function installStack(s: Stack) {
   load()
 }
 
+// What each stack contains, with live state.
+interface Part { key: string; id: string; title: string; version?: string; installed: boolean; runtime?: string }
+const runtimeTitle: Record<string, string> = { php: 'PHP', node: 'Node.js' }
+function parts(s: Stack): Part[] {
+  const l: Part[] = s.software.map((id) => {
+    const x = byId(id)
+    return { key: id, id, title: x?.title ?? id, version: x?.version, installed: !!x?.installed }
+  })
+  if (s.runtime) {
+    const title = runtimeTitle[s.runtime] ?? s.runtime
+    const have = runtimes.value[s.runtime] ?? []
+    if (!have.length) l.push({ key: s.runtime, id: s.runtime, title, installed: false, runtime: s.runtime })
+    for (const v of have) l.push({ key: `${s.runtime}@${v.version}`, id: s.runtime, title, version: v.version, installed: true, runtime: s.runtime })
+  }
+  return l
+}
+const stackConflict = (s: Stack) =>
+  s.software.map(byId).filter((x) => x && !x.installed).flatMap((x) => x!.conflicts ?? []).map(byId).find((x) => x?.installed)
+
+// --- remove a stack ------------------------------------------------------------
+const removingStack = ref<Stack | null>(null)
+const picked = ref<string[]>([])
+const stackPurge = ref(false)
+const stackParts = computed(() => (removingStack.value ? parts(removingStack.value).filter((x) => x.installed) : []))
+// phpMyAdmin cannot work without MariaDB and PHP, so it goes with them.
+const alsoPma = computed(() => !!byId('phpmyadmin')?.installed && stackParts.value.some((x) => picked.value.includes(x.key) && (x.id === 'mariadb' || x.id === 'php')))
+const pickedIds = computed(() => stackParts.value.filter((x) => picked.value.includes(x.key)).map((x) => x.id))
+function openStackRemove(s: Stack) {
+  removingStack.value = s
+  stackPurge.value = false
+  picked.value = parts(s).filter((x) => x.installed).map((x) => x.key)
+}
+function toggle(key: string, on: boolean) {
+  picked.value = on ? [...picked.value, key] : picked.value.filter((k) => k !== key)
+}
+async function removeStack() {
+  const title = removingStack.value!.title
+  const list = stackParts.value.filter((x) => picked.value.includes(x.key)).reverse()
+  const wipe = stackPurge.value
+  const pma = alsoPma.value
+  removingStack.value = null
+  if (pma && !(await task(() => post('/software/phpmyadmin/uninstall', {})))) return load()
+  for (const x of list) {
+    const ok = await task(() =>
+      x.runtime
+        ? post(`/runtimes/${x.runtime}/uninstall`, { version: x.version })
+        : post(`/software/${x.id}/uninstall`, { purge: wipe && ['mariadb', 'postgresql'].includes(x.id) }),
+    )
+    if (!ok) return load()
+  }
+  message.success(t('store.removed', { n: title }))
+  load()
+}
+
 // --- remove ------------------------------------------------------------------
 const removing = ref<Item | null>(null)
 const purge = ref(false)
@@ -122,16 +176,26 @@ async function remove() {
     <div class="row" style="margin-bottom: 12px"><Zap :size="17" /><b>{{ t('store.quick') }}</b><span class="muted small">{{ t('store.quickHint') }}</span></div>
     <div class="grid grid-4" style="margin-bottom: 28px">
       <n-card v-for="s in stacks" :key="s.id" size="small">
-        <div class="row-between">
+        <div class="stack">
           <b style="font-size: 16px">{{ s.title }}</b>
-          <div class="row" style="gap: 4px">
-            <RuntimeBadge v-for="i in [...s.software, ...(s.runtime ? [s.runtime] : [])]" :key="i" :name="i" :size="26" />
+          <div class="muted small" style="margin: 4px 0 12px">{{ t('store.stack.' + s.id) }}</div>
+          <div class="muted small" style="margin-bottom: 4px">{{ t('store.includes') }}</div>
+          <div v-for="x in parts(s)" :key="x.key" class="part">
+            <RuntimeBadge :name="x.id" :size="26" />
+            <div class="grow" style="min-width: 0">
+              <div class="truncate">{{ x.title }} <span class="muted small mono">{{ x.version }}</span></div>
+              <div class="muted small">{{ t('store.part.' + x.id) }}</div>
+            </div>
+            <CircleCheck v-if="x.installed" :size="16" color="#10b981" :aria-label="t('store.ready')" />
+            <Circle v-else :size="16" class="muted" :aria-label="t('store.notInstalled')" />
+          </div>
+          <div class="actions">
+            <div v-if="items && stackBlocked(s)" class="muted small">{{ stackBlocked(s) }}</div>
+            <n-button v-if="items && stackConflict(s)" secondary block @click="purge = false; removing = stackConflict(s)!">{{ t('store.removeTitle', { n: stackConflict(s)!.title }) }}</n-button>
+            <n-button v-else-if="!items || !stackDone(s)" type="primary" secondary block :disabled="!items" @click="installStack(s)">{{ parts(s).some((x) => x.installed) ? t('store.setupRest') : t('store.setup') }}</n-button>
+            <n-button v-if="items && stackDone(s)" type="error" secondary block @click="openStackRemove(s)"><Trash2 :size="15" style="margin-right: 6px" />{{ t('store.uninstall') }}</n-button>
           </div>
         </div>
-        <div class="muted small" style="margin: 8px 0 14px">{{ t('store.stack.' + s.id) }}</div>
-        <n-tag v-if="items && stackDone(s)" type="success" size="small" round :bordered="false">{{ t('store.ready') }}</n-tag>
-        <div v-else-if="stackBlocked(s)" class="muted small">{{ stackBlocked(s) }}</div>
-        <n-button v-else type="primary" secondary block :disabled="!items" @click="installStack(s)">{{ t('store.setup') }}</n-button>
       </n-card>
     </div>
 
@@ -151,7 +215,7 @@ async function remove() {
         <div class="foot">
           <template v-if="x.installed">
             <span class="muted small mono grow truncate">{{ x.version }}</span>
-            <n-button v-if="x.removable" size="small" quaternary type="error" :aria-label="t('store.remove')" :title="t('store.remove')" @click="purge = false; removing = x"><Trash2 :size="15" /></n-button>
+            <n-button v-if="x.removable" size="small" secondary type="error" @click="purge = false; removing = x"><Trash2 :size="14" style="margin-right: 4px" />{{ t('store.uninstall') }}</n-button>
             <n-button v-if="x.page" size="small" secondary @click="router.push(x.page)">{{ t('store.open') }}<ArrowRight :size="14" style="margin-left: 4px" /></n-button>
           </template>
           <template v-else>
@@ -174,10 +238,48 @@ async function remove() {
       <n-checkbox v-if="removing && isEngine(removing)" v-model:checked="purge">{{ t('store.purgeData') }}</n-checkbox>
       <template #footer><n-button type="error" block @click="remove">{{ t('store.remove') }}</n-button></template>
     </n-modal>
+
+    <n-modal :show="!!removingStack" preset="card" :title="t('store.removeTitle', { n: removingStack?.title ?? '' })" style="max-width: 480px" :bordered="false" @update:show="(v: boolean) => !v && (removingStack = null)">
+      <p style="margin-top: 0">{{ t('store.removeStack') }}</p>
+      <div v-for="x in stackParts" :key="x.key" style="margin-bottom: 8px">
+        <n-checkbox :checked="picked.includes(x.key)" @update:checked="(v: boolean) => toggle(x.key, v)">{{ x.title }} <span class="muted small mono">{{ x.version }}</span></n-checkbox>
+      </div>
+      <ul class="muted small notes">
+        <li v-if="pickedIds.includes('nginx') || pickedIds.includes('apache')">{{ t('store.removeWeb') }}</li>
+        <li v-if="pickedIds.includes('php') || pickedIds.includes('node')">{{ t('store.removeRuntime') }}</li>
+        <li v-if="alsoPma">{{ t('store.removePma') }}</li>
+        <li v-if="pickedIds.includes('docker')">{{ t('store.removeDocker') }}</li>
+        <li v-if="pickedIds.includes('mariadb') || pickedIds.includes('postgresql')">{{ t('store.removeDb') }}</li>
+      </ul>
+      <n-checkbox v-if="pickedIds.includes('mariadb') || pickedIds.includes('postgresql')" v-model:checked="stackPurge">{{ t('store.purgeData') }}</n-checkbox>
+      <template #footer><n-button type="error" block :disabled="!picked.length" @click="removeStack">{{ t('store.uninstall') }}</n-button></template>
+    </n-modal>
   </div>
 </template>
 
 <style scoped>
+.stack {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.part {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+.notes {
+  margin: 12px 0;
+  padding-left: 18px;
+}
 .foot {
   display: flex;
   align-items: center;

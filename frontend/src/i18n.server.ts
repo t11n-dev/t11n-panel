@@ -2,6 +2,11 @@
 export const enServer: Record<string, string> = {
   'nav.store': 'App Store', 'nav.domains': 'Domains', 'nav.mail': 'Email', 'nav.users': 'Users & access',
 
+  'store.includes': 'Includes', 'store.notInstalled': 'Not installed', 'store.uninstall': 'Uninstall', 'store.setupRest': 'Install the rest',
+  'store.part.nginx': 'Web server', 'store.part.apache': 'Web server', 'store.part.mariadb': 'Database (MySQL)', 'store.part.postgresql': 'Database',
+  'store.part.php': 'Runs PHP code', 'store.part.node': 'Runs JavaScript apps', 'store.part.docker': 'Runs containers',
+  'store.removeStack': 'Choose what to uninstall. Untick anything other websites or apps still use.',
+  'store.removeRuntime': 'Websites and apps that use this language version stop working.', 'store.removePma': 'phpMyAdmin is removed too: it needs both MariaDB and PHP.',
   'store.subtitle': 'Your server starts empty. Install only what you need — and remove it again cleanly.',
   'store.freshTitle': 'Your server is empty — let’s set it up', 'store.freshDesc': 'Pick a ready-made stack or choose each component yourself.',
   'store.freshButton': 'Open App Store', 'store.quick': 'Quick start', 'store.quickHint': 'One click installs everything a typical setup needs.',
@@ -73,6 +78,11 @@ export const enServer: Record<string, string> = {
 export const viServer: Record<string, string> = {
   'nav.store': 'Kho ứng dụng', 'nav.domains': 'Tên miền', 'nav.mail': 'Email', 'nav.users': 'Người dùng & truy cập',
 
+  'store.includes': 'Gồm có', 'store.notInstalled': 'Chưa cài', 'store.uninstall': 'Gỡ cài đặt', 'store.setupRest': 'Cài phần còn thiếu',
+  'store.part.nginx': 'Web server', 'store.part.apache': 'Web server', 'store.part.mariadb': 'Cơ sở dữ liệu (MySQL)', 'store.part.postgresql': 'Cơ sở dữ liệu',
+  'store.part.php': 'Chạy code PHP', 'store.part.node': 'Chạy ứng dụng JavaScript', 'store.part.docker': 'Chạy container',
+  'store.removeStack': 'Chọn những gì muốn gỡ. Bỏ chọn phần mà website hoặc ứng dụng khác còn dùng.',
+  'store.removeRuntime': 'Website và ứng dụng dùng phiên bản ngôn ngữ này sẽ ngừng chạy.', 'store.removePma': 'phpMyAdmin cũng bị gỡ vì cần cả MariaDB và PHP.',
   'store.subtitle': 'Máy chủ ban đầu trống. Chỉ cài những gì bạn cần — và gỡ ra sạch sẽ.',
   'store.freshTitle': 'Máy chủ đang trống — cùng thiết lập nhé', 'store.freshDesc': 'Chọn một bộ cài sẵn hoặc tự chọn từng thành phần.',
   'store.freshButton': 'Mở Kho ứng dụng', 'store.quick': 'Bắt đầu nhanh', 'store.quickHint': 'Một cú nhấp để cài đủ những gì cần dùng.',
