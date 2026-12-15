@@ -108,19 +108,23 @@ install -d -m 0755 "$OPT" "$OPT/bin" "$OPT/runtimes"
 
 # ---------------------------------------------------------------- tools
 install_tools() {
+  if [ "$APT" = 1 ]; then
+    c_info "Installing build tools (C compiler for Rust, native npm/pip modules)"
+    apt-get install -y -qq build-essential pkg-config >/dev/null
+  fi
   if [ ! -x "$OPT/bin/mise" ]; then
     c_info "Installing mise (node, go, bun, deno)"
-    curl -fsSL https://mise.run | MISE_INSTALL_PATH="$OPT/bin/mise" sh >/dev/null
+    curl -fsSL https://mise.run | MISE_INSTALL_PATH="$OPT/bin/mise" sh >/dev/null 2>&1
   fi
   if [ ! -x "$OPT/bin/uv" ]; then
     c_info "Installing uv (python)"
     curl -fsSL https://astral.sh/uv/install.sh \
-      | env UV_INSTALL_DIR="$OPT/bin" UV_NO_MODIFY_PATH=1 sh >/dev/null
+      | env UV_INSTALL_DIR="$OPT/bin" UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1
   fi
   if [ ! -x "$OPT/runtimes/rust/cargo/bin/rustup" ]; then
     c_info "Installing rustup (rust)"
     curl -fsSL https://sh.rustup.rs | env RUSTUP_HOME="$OPT/runtimes/rust/rustup" \
-      CARGO_HOME="$OPT/runtimes/rust/cargo" sh -s -- -y --no-modify-path --default-toolchain none >/dev/null
+      CARGO_HOME="$OPT/runtimes/rust/cargo" sh -s -- -y --no-modify-path --default-toolchain none >/dev/null 2>&1
   fi
   if [ "$APT" = 1 ] && ! grep -rqsE 'ondrej|sury' /etc/apt/sources.list.d/; then
     c_info "Adding PHP repository (Ondřej Surý)"

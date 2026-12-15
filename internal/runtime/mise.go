@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 )
 
 // mise installs prebuilt binaries for node, go, bun, deno, java, …
@@ -43,8 +44,17 @@ func (m *mise) ListRemote(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return limit(reverse(lines(out)), 300), nil
+	// Stable releases only (no alpha/rc/nightly); a pre-release can still be typed by hand.
+	var vs []string
+	for _, v := range lines(out) {
+		if stableVersion.MatchString(v) {
+			vs = append(vs, v)
+		}
+	}
+	return limit(reverse(vs), 300), nil
 }
+
+var stableVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
 
 func (m *mise) ListInstalled(ctx context.Context) ([]Version, error) {
 	out, err := output(ctx, m.env, m.bin, "ls", "--installed", "--json", m.tool)
