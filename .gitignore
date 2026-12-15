@@ -1,0 +1,8 @@
+/bin/
+/dist/
+/dev/
+node_modules/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+.DS_Store
+*.log

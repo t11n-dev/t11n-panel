@@ -1,0 +1,80 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+)
+
+// mise installs prebuilt binaries for node, go, bun, deno, java, …
+// It is NOT used for PHP: mise compiles PHP from source (slow, fragile).
+type mise struct {
+	tool, title string
+	bin         string
+	env         []string
+}
+
+func newMise(p Paths, tool, title string) *mise {
+	home := filepath.Join(p.RuntimesDir, "mise")
+	return &mise{
+		tool: tool, title: title,
+		bin: filepath.Join(p.ToolsDir, "mise"),
+		env: []string{
+			"MISE_DATA_DIR=" + home,
+			"MISE_CACHE_DIR=" + filepath.Join(home, "cache"),
+			"MISE_CONFIG_DIR=" + filepath.Join(home, "config"),
+			"MISE_STATE_DIR=" + filepath.Join(home, "state"),
+			"MISE_YES=1",
+			"MISE_COLOR=0",
+		},
+	}
+}
+
+func (m *mise) Info(context.Context) Info {
+	i := Info{Name: m.tool, Title: m.title, Backend: "mise", Available: fileExists(m.bin)}
+	if !i.Available {
+		i.Hint = "mise not found at " + m.bin
+	}
+	return i
+}
+
+func (m *mise) ListRemote(ctx context.Context) ([]string, error) {
+	out, err := output(ctx, m.env, m.bin, "ls-remote", m.tool)
+	if err != nil {
+		return nil, err
+	}
+	return limit(reverse(lines(out)), 300), nil
+}
+
+func (m *mise) ListInstalled(ctx context.Context) ([]Version, error) {
+	out, err := output(ctx, m.env, m.bin, "ls", "--installed", "--json", m.tool)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Version     string `json:"version"`
+		InstallPath string `json:"install_path"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, err
+	}
+	vs := make([]Version, 0, len(raw))
+	for _, r := range raw {
+		vs = append(vs, Version{Version: r.Version, Path: r.InstallPath})
+	}
+	return vs, nil
+}
+
+func (m *mise) Install(ctx context.Context, v string, log LogFunc) error {
+	if err := checkVersion(genericVersion, v); err != nil {
+		return err
+	}
+	return run(ctx, m.env, log, m.bin, "install", m.tool+"@"+v)
+}
+
+func (m *mise) Uninstall(ctx context.Context, v string, log LogFunc) error {
+	if err := checkVersion(genericVersion, v); err != nil {
+		return err
+	}
+	return run(ctx, m.env, log, m.bin, "uninstall", m.tool+"@"+v)
+}
