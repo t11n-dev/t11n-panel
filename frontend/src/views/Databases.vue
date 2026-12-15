@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref } from 'vue'
-import { NButton, NCard, NDataTable, NModal, NForm, NFormItem, NInput, NTag, NSkeleton } from 'naive-ui'
+import { NButton, NCard, NDataTable, NModal, NForm, NFormItem, NInput, NTag, NSkeleton, NSelect } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { Database, Plus, Trash2, KeyRound, Download } from 'lucide-vue-next'
+import { Database, Plus, Trash2, KeyRound, Download, UserPlus, ExternalLink } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import RuntimeBadge from '../components/RuntimeBadge.vue'
@@ -14,7 +14,7 @@ import { t } from '../i18n'
 
 interface Engine { name: string; title: string; installed: boolean; running: boolean; version: string; port: number }
 interface DB { name: string; size: number; owner: string }
-interface Info { databases: DB[]; users: string[] }
+interface Info { databases: DB[]; users: string[]; grants?: Record<string, string[]> }
 
 const { run, task, confirm } = useUi()
 const engines = ref<Engine[] | null>(null)
@@ -68,6 +68,37 @@ async function dropUser(u: string) {
   loadInfo()
 }
 const newPw = ref<{ user: string; password: string } | null>(null)
+const userOpen = ref(false)
+const userForm = ref({ user: '', password: '' })
+async function createUser() {
+  const r = await run(() => post<{ user: string; password: string }>(`/databases/${active.value}/users`, userForm.value), t('db.userCreated'))
+  if (!r) return
+  userOpen.value = false
+  newPw.value = r
+  loadInfo()
+}
+// The select holds the user's databases: grant what was added, revoke what was removed.
+async function setGrants(u: string, next: string[]) {
+  const old = info.value.grants?.[u] ?? []
+  for (const d of next.filter((x) => !old.includes(x))) await run(() => post(`/databases/${active.value}/user/${u}/grant`, { database: d }), t('db.granted'))
+  for (const d of old.filter((x) => !next.includes(x))) await run(() => post(`/databases/${active.value}/user/${u}/grant`, { database: d, revoke: true }), t('db.revoked'))
+  loadInfo()
+}
+const pma = ref(false)
+get<{ id: string; installed: boolean }[]>('/software').then((l) => (pma.value = !!l.find((x) => x.id === 'phpmyadmin')?.installed)).catch(() => {})
+async function openPma() {
+  if (!pma.value) {
+    if (!(await task(() => post('/software/phpmyadmin/install'), t('store.installed', { n: 'phpMyAdmin' })))) return
+    pma.value = true
+    return
+  }
+  const win = window.open('', '_blank')
+  const r = await run(() => get<{ url: string }>('/software/phpmyadmin/url'))
+  if (r && win) {
+    win.opener = null
+    win.location.href = r.url
+  } else win?.close()
+}
 async function resetPw(u: string) {
   if (!(await confirm({ title: t('db.resetTitle'), content: t('db.resetConfirm', { n: u }) }))) return
   const r = await run(() => post<{ password: string }>(`/databases/${active.value}/user/${u}/password`))
@@ -93,7 +124,11 @@ const dbCols = computed<DataTableColumns<DB>>(() => [
 
 <template>
   <div class="page">
-    <PageHeader :title="t('nav.databases')" :subtitle="t('db.subtitle')" :icon="Database" />
+    <PageHeader :title="t('nav.databases')" :subtitle="t('db.subtitle')" :icon="Database">
+      <n-button v-if="engines?.find((e) => e.name === 'mariadb')?.installed" secondary @click="openPma">
+        <ExternalLink :size="15" style="margin-right: 6px" />{{ pma ? t('db.openPma') : t('db.installPma') }}
+      </n-button>
+    </PageHeader>
 
     <div class="grid grid-3" style="margin-bottom: 18px">
       <template v-if="!engines"><n-card v-for="i in 3" :key="i"><n-skeleton text :repeat="2" /></n-card></template>
@@ -118,9 +153,19 @@ const dbCols = computed<DataTableColumns<DB>>(() => [
           <n-data-table :columns="dbCols" :data="info.databases" :loading="loadingInfo" :bordered="false" size="small" />
         </n-card>
         <n-card :title="t('db.users')">
+          <template #header-extra>
+            <n-button size="small" secondary @click="userForm = { user: '', password: '' }; userOpen = true"><UserPlus :size="15" style="margin-right: 4px" />{{ t('db.newUser') }}</n-button>
+          </template>
           <div v-if="!info.users.length" class="muted small">—</div>
           <div v-for="u in info.users" :key="u" class="user-row">
-            <span class="mono grow">{{ u }}</span>
+            <div class="grow">
+            <span class="mono">{{ u }}</span>
+            <n-select
+              :value="info.grants?.[u] ?? []" multiple size="small" style="margin-top: 6px" :placeholder="t('db.noAccess')"
+              :options="info.databases.map((d) => ({ label: d.name, value: d.name, disabled: d.owner === u }))"
+              @update:value="(v: string[]) => setGrants(u, v)"
+            />
+            </div>
             <n-button size="tiny" quaternary :title="t('db.resetPw')" @click="resetPw(u)"><KeyRound :size="14" /></n-button>
             <n-button size="tiny" quaternary type="error" @click="dropUser(u)"><Trash2 :size="14" /></n-button>
           </div>
@@ -138,6 +183,14 @@ const dbCols = computed<DataTableColumns<DB>>(() => [
         <n-form-item :label="t('db.user')"><n-input v-model:value="form.user" class="mono" :placeholder="form.name || t('db.sameAsName')" /></n-form-item>
         <n-form-item :label="t('login.password')"><n-input v-model:value="form.password" type="password" show-password-on="click" :placeholder="t('db.autoPassword')" /></n-form-item>
         <n-button type="primary" block attr-type="submit">{{ t('common.create') }}</n-button>
+      </n-form>
+    </n-modal>
+
+    <n-modal v-model:show="userOpen" preset="card" :title="t('db.newUser')" style="max-width: 440px" :bordered="false">
+      <n-form label-placement="top" @submit.prevent="createUser">
+        <n-form-item :label="t('db.user')"><n-input v-model:value="userForm.user" class="mono" /></n-form-item>
+        <n-form-item :label="t('login.password')"><n-input v-model:value="userForm.password" type="password" show-password-on="click" :placeholder="t('db.autoPassword')" /></n-form-item>
+        <n-button type="primary" block attr-type="submit" :disabled="!userForm.user">{{ t('common.create') }}</n-button>
       </n-form>
     </n-modal>
 

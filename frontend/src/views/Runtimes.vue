@@ -10,7 +10,7 @@ import type { RtVersion } from '../types'
 import { useUi } from '../composables/ui'
 import { t } from '../i18n'
 
-interface Provider { name: string; title: string; backend: string; available: boolean; hint?: string }
+interface Provider { name: string; title: string; backend: string; available: boolean; setup: boolean; hint?: string }
 
 const { task, confirm } = useUi()
 const providers = ref<Provider[] | null>(null)
@@ -40,6 +40,13 @@ async function select(name: string) {
   remote.value = (await get<string[] | null>(`/runtimes/${name}/remote`).catch(() => [])) ?? []
   loadingRemote.value = false
   pick.value = remote.value.find((v) => !installed.value.some((i) => i.version.startsWith(v))) ?? remote.value[0] ?? null
+}
+async function setup() {
+  const name = current.value
+  if (await task(() => post(`/runtimes/${name}/setup`), t('rt.ready'))) {
+    await load()
+    select(name)
+  }
 }
 async function install() {
   if (!pick.value) return
@@ -79,7 +86,11 @@ async function uninstall(v: RtVersion) {
               <div class="muted small">{{ t('rt.managedBy', { b: cur.backend }) }} · <span class="mono">/opt/t11n/runtimes</span></div>
             </div>
           </div>
-          <n-alert v-if="!cur.available" type="warning" :show-icon="false" style="margin-top: 16px">{{ cur.hint || t('rt.unavailable') }}</n-alert>
+          <div v-if="!cur.available && cur.setup" class="install-row" style="align-items: center">
+            <div class="grow muted small">{{ t('rt.setupHint', { n: cur.title }) }}</div>
+            <n-button type="primary" @click="setup"><Download :size="15" style="margin-right: 6px" />{{ t('rt.setup', { n: cur.title }) }}</n-button>
+          </div>
+          <n-alert v-else-if="!cur.available" type="warning" :show-icon="false" style="margin-top: 16px">{{ cur.hint || t('rt.unavailable') }}</n-alert>
           <div v-else class="install-row">
             <n-select v-model:value="pick" :options="remote.map((v) => ({ label: v, value: v }))" :loading="loadingRemote" filterable :placeholder="t('rt.chooseVersion')" style="max-width: 260px" />
             <n-button type="primary" :disabled="!pick" @click="install"><Download :size="15" style="margin-right: 6px" />{{ t('common.install') }}</n-button>

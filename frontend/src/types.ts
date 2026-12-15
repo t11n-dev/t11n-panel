@@ -27,7 +27,7 @@ export interface SiteSpec {
   force_https: boolean
   max_body_mb: number
 }
-export interface SiteItem { id: number; spec: SiteSpec; created_at: string; updated_at: string; cert?: { domains: string[]; email: string; not_after: string } }
+export interface SiteItem { id: number; spec: SiteSpec; created_at: string; updated_at: string; cert?: { domains: string[]; email: string; not_after: string }; dir?: string }
 export interface RtVersion { version: string; path: string }
 
 export const emptyApp = (): AppSpec => ({

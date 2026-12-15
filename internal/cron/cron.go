@@ -70,6 +70,12 @@ func LogPath(id int64) string { return filepath.Join(LogDir, strconv.FormatInt(i
 
 // Apply rewrites the cron file with every enabled job.
 func Apply(ctx context.Context, jobs []Job) error {
+	if len(jobs) > 0 && !sysx.IsFile("/usr/sbin/cron") {
+		if err := sysx.AptInstall(ctx, nil, "cron"); err != nil {
+			return err
+		}
+		sysx.Systemctl(ctx, "enable", "--now", "cron")
+	}
 	if err := os.MkdirAll(LogDir, 0o755); err != nil {
 		return err
 	}

@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -202,13 +205,150 @@ func Systemctl(ctx context.Context, args ...string) error {
 	return err
 }
 
+// aptEnv keeps apt quiet and non-interactive; needrestart must not restart
+// unrelated services in the middle of a task.
+var aptEnv = []string{"DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1"}
+
+// Apt runs apt-get, waiting for other apt runs (unattended-upgrades) to end
+// and keeping locally changed config files.
+func Apt(ctx context.Context, log LogFunc, args ...string) error {
+	base := []string{"-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
+	return Run(ctx, Opts{Env: aptEnv}, log, "apt-get", append(base, args...)...)
+}
+
+// InstalledPackages returns every installed package.
+func InstalledPackages(ctx context.Context) map[string]bool {
+	out, _ := Output(ctx, Opts{}, "dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Package}\n")
+	m := map[string]bool{}
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && strings.HasPrefix(f[0], "i") {
+			m[f[1]] = true
+		}
+	}
+	return m
+}
+
+// TrackNew records every package (dependencies included) that was not there
+// in before, so uninstalling removes exactly what the panel added.
+func TrackNew(ctx context.Context, before map[string]bool) {
+	if len(before) == 0 {
+		return
+	}
+	var fresh []string
+	for p := range InstalledPackages(ctx) {
+		if !before[p] {
+			fresh = append(fresh, p)
+		}
+	}
+	slices.Sort(fresh)
+	Track(Installed{Packages: fresh})
+}
+
+// aptMu serializes apt runs so that package tracking cannot mix two of them.
+var aptMu sync.Mutex
+
 // AptInstall installs packages non-interactively, streaming output.
 func AptInstall(ctx context.Context, log LogFunc, pkgs ...string) error {
-	env := Opts{Env: []string{"DEBIAN_FRONTEND=noninteractive"}}
-	if err := Run(ctx, env, log, "apt-get", "update"); err != nil {
+	aptMu.Lock()
+	defer aptMu.Unlock()
+	if len(MissingPackages(ctx, pkgs...)) == 0 {
+		return nil
+	}
+	if err := Apt(ctx, log, "update"); err != nil {
 		return err
 	}
-	return Run(ctx, env, log, "apt-get", append([]string{"install", "-y", "--no-install-recommends"}, pkgs...)...)
+	before := InstalledPackages(ctx)
+	defer TrackNew(ctx, before) // also after a partial failure
+	return Apt(ctx, log, append([]string{"install", "-y", "--no-install-recommends"}, pkgs...)...)
+}
+
+// AptPurge removes packages (and their configuration).
+func AptPurge(ctx context.Context, log LogFunc, pkgs ...string) error {
+	return aptDelete(ctx, log, "purge", pkgs)
+}
+
+// AptRemove uninstalls packages but keeps their configuration and data:
+// purging a database package can delete its data directory.
+func AptRemove(ctx context.Context, log LogFunc, pkgs ...string) error {
+	return aptDelete(ctx, log, "remove", pkgs)
+}
+
+func aptDelete(ctx context.Context, log LogFunc, verb string, pkgs []string) error {
+	aptMu.Lock()
+	defer aptMu.Unlock()
+	have := InstalledPackages(ctx)
+	var present []string
+	for _, p := range pkgs {
+		if have[p] && !slices.Contains(present, p) {
+			present = append(present, p)
+		}
+	}
+	if len(present) > 0 {
+		if err := Apt(ctx, log, append([]string{verb, "-y"}, present...)...); err != nil {
+			return err
+		}
+	}
+	// Dependencies nobody needs any more — but only those the panel added.
+	if deps := orphans(ctx); len(deps) > 0 {
+		Apt(ctx, log, append([]string{verb, "-y"}, deps...)...)
+	}
+	if verb == "purge" {
+		// After "remove" they stay tracked: the uninstaller purges the leftovers.
+		now := InstalledPackages(ctx)
+		var gone []string
+		for _, p := range readTrackLocked().Packages {
+			if !now[p] {
+				gone = append(gone, p)
+			}
+		}
+		Untrack(Installed{Packages: gone})
+	}
+	return nil
+}
+
+// orphans lists tracked packages that apt considers no longer needed.
+func orphans(ctx context.Context) []string {
+	out, err := Output(ctx, Opts{Env: aptEnv}, "apt-get", "-s", "autoremove")
+	if err != nil {
+		return nil
+	}
+	tracked := readTrackLocked().Packages
+	var res []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "Remv" && slices.Contains(tracked, f[1]) {
+			res = append(res, f[1])
+		}
+	}
+	return res
+}
+
+// MissingPackages returns the packages of pkgs that are not installed.
+func MissingPackages(ctx context.Context, pkgs ...string) []string {
+	var miss []string
+	for _, p := range pkgs {
+		out, err := Output(ctx, Opts{}, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}", p)
+		if err != nil || !strings.HasPrefix(string(out), "ii") {
+			miss = append(miss, p)
+		}
+	}
+	return miss
+}
+
+// Ensure installs the package providing each missing command (cmd → package).
+func Ensure(ctx context.Context, log LogFunc, need map[string]string) error {
+	var pkgs []string
+	for cmd, pkg := range need {
+		if !HasCommand(cmd) {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	if len(pkgs) == 0 {
+		return nil
+	}
+	if log != nil {
+		log("▸ Installing " + strings.Join(pkgs, ", "))
+	}
+	return AptInstall(ctx, log, pkgs...)
 }
 
 // HasCommand reports whether an executable is on the agent's PATH.
@@ -218,3 +358,66 @@ func HasCommand(name string) bool {
 }
 
 var ErrNotInstalled = errors.New("not installed")
+
+// Download fetches url into a new temporary file (max 512 MiB) and returns its path.
+func Download(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "t11n-panel")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download %s: %s", url, resp.Status)
+	}
+	f, err := os.CreateTemp("", "t11n-dl-*")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 512<<20)); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// RunScript downloads an installer script over HTTPS and runs it with sh.
+func RunScript(ctx context.Context, log LogFunc, url string, env []string, args ...string) error {
+	path, err := Download(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(path)
+	return Run(ctx, Opts{Env: env}, log, "sh", append([]string{path}, args...)...)
+}
+
+// DirSizeQuick sums file sizes under dir (no cross-device check; small trees).
+func DirSizeQuick(dir string) (int64, error) {
+	var n int64
+	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			if fi, e := d.Info(); e == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
+// LookupUserByUID returns the user name for a numeric uid string.
+func LookupUserByUID(uid string) (string, error) {
+	u, err := user.LookupId(uid)
+	if err != nil {
+		return "", err
+	}
+	return u.Username, nil
+}

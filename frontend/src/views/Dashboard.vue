@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NCard, NProgress, NDataTable, NButton, NSkeleton } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { Cpu, MemoryStick, HardDrive, Network, Rocket, Globe, Database, Container, Clock, Server, RefreshCw } from 'lucide-vue-next'
+import { Cpu, MemoryStick, HardDrive, Network, Rocket, Globe, Database, Container, Clock, Server, RefreshCw, Store } from 'lucide-vue-next'
 import AreaChart from '../components/AreaChart.vue'
 import { get, formatBytes, formatDuration } from '../api'
 import { t } from '../i18n'
@@ -22,6 +22,10 @@ const stats = ref<Stats>()
 const hist = ref<Point[]>([])
 const procs = ref<Proc[]>([])
 const ov = ref<Overview>()
+const fresh = ref(false)
+get<{ installed: boolean; category: string }[]>('/software')
+  .then((l) => (fresh.value = !l.some((x) => x.installed && ['web', 'database', 'mail'].includes(x.category))))
+  .catch(() => {})
 let timer: number | undefined
 
 async function poll() {
@@ -87,6 +91,14 @@ const greeting = computed(() => {
         <n-skeleton v-else text width="320px" />
       </div>
     </div>
+
+    <n-card v-if="fresh" class="hover-card" style="margin-bottom: 16px" @click="router.push('/store')">
+      <div class="row">
+        <div class="icon-tile"><Store :size="19" /></div>
+        <div class="grow"><b>{{ t('store.freshTitle') }}</b><div class="muted small">{{ t('store.freshDesc') }}</div></div>
+        <n-button type="primary">{{ t('store.freshButton') }}</n-button>
+      </div>
+    </n-card>
 
     <div class="grid grid-4">
       <n-card v-for="k in kpis" :key="k.key" class="kpi">

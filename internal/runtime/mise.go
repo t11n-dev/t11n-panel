@@ -37,7 +37,7 @@ func newMise(p Paths, tool, title string) *mise {
 func (m *mise) Info(context.Context) Info {
 	i := Info{Name: m.tool, Title: m.title, Backend: "mise", Available: fileExists(m.bin)}
 	if !i.Available {
-		i.Hint = "mise not found at " + m.bin
+		i.Hint = "set up on first use"
 	}
 	return i
 }

@@ -16,6 +16,14 @@ const map: Record<string, { bg: string; fg: string; label: string }> = {
   mariadb: { bg: '#003545', fg: '#c49a6c', label: 'Ma' },
   postgresql: { bg: '#336791', fg: '#fff', label: 'Pg' },
   redis: { bg: '#d82c20', fg: '#fff', label: 'Rd' },
+  apache: { bg: '#c92037', fg: '#fff', label: 'Ap' },
+  phpmyadmin: { bg: '#f89c0e', fg: '#2b3a67', label: 'pMA' },
+  mail: { bg: '#7c3aed', fg: '#fff', label: '@' },
+  ftp: { bg: '#0e7490', fg: '#fff', label: 'FTP' },
+  ssh: { bg: '#111827', fg: '#a3e635', label: '>_' },
+  ufw: { bg: '#b45309', fg: '#fff', label: 'Fw' },
+  fail2ban: { bg: '#991b1b', fg: '#fff', label: 'F2B' },
+  buildtools: { bg: '#f05033', fg: '#fff', label: 'Git' },
   nginx: { bg: '#009639', fg: '#fff', label: 'Nx' },
 }
 const m = computed(() => map[props.name ?? 'none'] ?? map.none!)

@@ -168,3 +168,67 @@ func (s *Store) SessionCount(ctx context.Context, userID int64) int {
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id = ? AND expires_at > ?`, userID, time.Now().Unix()).Scan(&n)
 	return n
 }
+
+// UserInfo describes a panel account.
+type UserInfo struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username"`
+	TOTP      bool   `json:"totp"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (s *Store) Users(ctx context.Context) ([]UserInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, username, COALESCE(totp_secret, '') <> '', created_at FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	res := []UserInfo{}
+	for rows.Next() {
+		var u UserInfo
+		if err := rows.Scan(&u.ID, &u.Username, &u.TOTP, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		res = append(res, u)
+	}
+	return res, rows.Err()
+}
+
+// CreateUser fails if the name is taken (unlike SetPassword).
+func (s *Store) CreateUser(ctx context.Context, username, password string) error {
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)
+		ON CONFLICT(username) DO NOTHING`, username, hash, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("user already exists")
+	}
+	return nil
+}
+
+func (s *Store) Username(ctx context.Context, id int64) (string, error) {
+	var n string
+	err := s.DB.QueryRowContext(ctx, `SELECT username FROM users WHERE id = ?`, id).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return n, err
+}
+
+// DeleteUser removes an account and its sessions, but never the last one.
+func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND (SELECT COUNT(*) FROM users) > 1`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("the last user cannot be deleted")
+	}
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id)
+	return err
+}

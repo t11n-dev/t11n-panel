@@ -35,6 +35,7 @@ import (
 	"t11n/panel/internal/backup"
 	"t11n/panel/internal/config"
 	"t11n/panel/internal/db"
+	"t11n/panel/internal/mail"
 	"t11n/panel/internal/runtime"
 	"t11n/panel/internal/sites"
 	"t11n/panel/internal/store"
@@ -117,7 +118,10 @@ func runAgent(ctx context.Context, cfg config.Config) error {
 	}
 	srv := agent.NewServer(cfg.AgentSocket, cfg.PanelUID, cfg.PanelGID)
 	agent.RegisterOps(srv, agent.Deps{Cfg: cfg, Reg: reg, Apps: &apps.Manager{Runtimes: reg}, Version: version})
-	go acme.RenewLoop(ctx, func() { sites.Reload(context.Background()) })
+	go acme.RenewLoop(ctx, func() {
+		sites.Reload(context.Background())
+		mail.Reload(context.Background())
+	})
 	return srv.Serve(ctx)
 }
 

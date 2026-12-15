@@ -1,9 +1,12 @@
 // Minimal i18n: English is the default; the choice is kept in localStorage.
 import { ref } from 'vue'
 
+import { enServer, viServer } from './i18n.server'
+
 type Dict = Record<string, string>
 
 const en: Dict = {
+  ...enServer,
   // common
   'common.cancel': 'Cancel', 'common.close': 'Close', 'common.confirm': 'Confirm', 'common.save': 'Save', 'common.saved': 'Saved',
   'common.delete': 'Delete', 'common.deleted': 'Deleted', 'common.edit': 'Edit', 'common.create': 'Create', 'common.created': 'Created',
@@ -92,9 +95,8 @@ const en: Dict = {
   'env.add': 'Add variable', 'env.pasteHint': 'Tip: paste a whole .env file into a key field.',
 
   // sites
-  'sites.subtitle': 'nginx virtual hosts with automatic Let’s Encrypt certificates.', 'sites.new': 'New website',
-  'sites.nginxTitle': 'nginx is not installed', 'sites.nginxDesc': 'Websites are served by nginx. Install it to host domains, reverse proxies and PHP sites.',
-  'sites.installNginx': 'Install nginx', 'sites.nginxInstalled': 'nginx installed', 'sites.emptyTitle': 'No websites yet',
+  'sites.subtitle': 'Host domains, apps and PHP sites with automatic Let’s Encrypt certificates.', 'sites.new': 'New website',
+  'sites.emptyTitle': 'No websites yet',
   'sites.emptyDesc': 'Point a domain to this server, then create a website to proxy an app, serve static files or run PHP.',
   'sites.domain': 'Domain', 'sites.domains': 'Domains', 'sites.domainsHint': 'Press Enter after each domain. The first one is the primary.',
   'sites.typeLabel': 'Type', 'sites.type.proxy': 'Reverse proxy', 'sites.type.proxyDesc': 'Forward to an app port',
@@ -105,7 +107,7 @@ const en: Dict = {
   'sites.maxBody': 'Max upload size', 'sites.saved': 'Website saved', 'sites.target': 'Target', 'sites.noSsl': 'HTTP only',
   'sites.certPending': 'No certificate', 'sites.certExpired': 'Expired', 'sites.certDays': 'Valid · {n} days', 'sites.issueCert': 'Issue certificate',
   'sites.certIssued': 'Certificate issued', 'sites.logs': 'Logs', 'sites.openFiles': 'Open in Files', 'sites.deleteTitle': 'Delete website',
-  'sites.deleteConfirm': 'Delete {d}? The nginx configuration and certificate are removed.', 'sites.purge': 'Also delete the document root',
+  'sites.deleteConfirm': 'Delete {d}? The web server configuration and certificate are removed.', 'sites.purge': 'Also delete the document root',
   'sites.deleted': 'Website deleted', 'sites.accessLog': 'Access log', 'sites.errorLog': 'Error log',
 
   // databases
@@ -219,6 +221,7 @@ const en: Dict = {
 }
 
 const vi: Dict = {
+  ...viServer,
   'common.cancel': 'Huỷ', 'common.close': 'Đóng', 'common.confirm': 'Xác nhận', 'common.save': 'Lưu', 'common.saved': 'Đã lưu',
   'common.delete': 'Xoá', 'common.deleted': 'Đã xoá', 'common.edit': 'Sửa', 'common.create': 'Tạo', 'common.created': 'Ngày tạo',
   'common.install': 'Cài đặt', 'common.start': 'Chạy', 'common.stop': 'Dừng', 'common.restart': 'Khởi động lại', 'common.enable': 'Bật',
@@ -298,9 +301,8 @@ const vi: Dict = {
 
   'env.add': 'Thêm biến', 'env.pasteHint': 'Mẹo: dán cả file .env vào một ô KEY.',
 
-  'sites.subtitle': 'Virtual host nginx với chứng chỉ Let’s Encrypt tự động.', 'sites.new': 'Website mới',
-  'sites.nginxTitle': 'Chưa cài nginx', 'sites.nginxDesc': 'Website được phục vụ bởi nginx. Cài nginx để chạy tên miền, reverse proxy và PHP.',
-  'sites.installNginx': 'Cài nginx', 'sites.nginxInstalled': 'Đã cài nginx', 'sites.emptyTitle': 'Chưa có website',
+  'sites.subtitle': 'Chạy tên miền, ứng dụng và PHP, tự động cấp Let’s Encrypt.', 'sites.new': 'Website mới',
+  'sites.emptyTitle': 'Chưa có website',
   'sites.emptyDesc': 'Trỏ tên miền về máy chủ này, rồi tạo website để proxy ứng dụng, chạy file tĩnh hoặc PHP.',
   'sites.domain': 'Tên miền', 'sites.domains': 'Tên miền', 'sites.domainsHint': 'Nhấn Enter sau mỗi tên miền. Tên đầu tiên là tên chính.',
   'sites.typeLabel': 'Loại', 'sites.type.proxy': 'Reverse proxy', 'sites.type.proxyDesc': 'Chuyển tiếp tới cổng ứng dụng',
@@ -311,7 +313,7 @@ const vi: Dict = {
   'sites.maxBody': 'Dung lượng upload tối đa', 'sites.saved': 'Đã lưu website', 'sites.target': 'Đích', 'sites.noSsl': 'Chỉ HTTP',
   'sites.certPending': 'Chưa có chứng chỉ', 'sites.certExpired': 'Hết hạn', 'sites.certDays': 'Hợp lệ · {n} ngày', 'sites.issueCert': 'Cấp chứng chỉ',
   'sites.certIssued': 'Đã cấp chứng chỉ', 'sites.logs': 'Nhật ký', 'sites.openFiles': 'Mở trong Quản lý file', 'sites.deleteTitle': 'Xoá website',
-  'sites.deleteConfirm': 'Xoá {d}? Cấu hình nginx và chứng chỉ sẽ bị xoá.', 'sites.purge': 'Xoá luôn thư mục gốc',
+  'sites.deleteConfirm': 'Xoá {d}? Cấu hình web server và chứng chỉ sẽ bị xoá.', 'sites.purge': 'Xoá luôn thư mục gốc',
   'sites.deleted': 'Đã xoá website', 'sites.accessLog': 'Access log', 'sites.errorLog': 'Error log',
 
   'db.subtitle': 'Cài engine cơ sở dữ liệu, quản lý database và user.', 'db.notInstalled': 'Chưa cài',

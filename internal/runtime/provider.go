@@ -14,7 +14,8 @@ type Info struct {
 	Name      string `json:"name"`
 	Title     string `json:"title"`
 	Backend   string `json:"backend"`
-	Available bool   `json:"available"`
+	Available bool   `json:"available"`      // backend installed and usable
+	Setup     bool   `json:"setup"`          // backend can be installed on demand
 	Hint      string `json:"hint,omitempty"` // why it is unavailable
 }
 
@@ -107,7 +108,9 @@ func (r *Registry) Lock(name string) func() {
 func (r *Registry) Infos(ctx context.Context) []Info {
 	out := make([]Info, 0, len(r.order))
 	for _, n := range r.order {
-		out = append(out, r.providers[n].Info(ctx))
+		i := r.providers[n].Info(ctx)
+		i.Setup = !i.Available && fileExists("/usr/bin/apt-get")
+		out = append(out, i)
 	}
 	return out
 }

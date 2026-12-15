@@ -1,63 +1,181 @@
 #!/usr/bin/env bash
-# T11N Panel uninstaller.
+# T11N Panel uninstaller: removes the panel and everything it installed.
 #
 #   curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo bash
 #
-# By default only the panel is removed (binary, services, config, panel
-# database). Your apps, websites, databases, Docker and backups keep running,
-# so the runtimes (/opt/t11n), app env files and certificates are kept.
+# The panel records each package, repository and file it adds in
+# /etc/t11n/installed.json. Only those are removed: software that was on the
+# server before, or that something you installed yourself needs, is kept.
 #
-#   T11N_PURGE=1   also remove everything the panel created: app services and
-#                  users, nginx sites and certificates, PHP pools, cron jobs,
-#                  /srv/apps, /srv/www, /srv/compose and /var/backups/t11n.
-#                  Packages (nginx, MariaDB, PostgreSQL, Docker…) and their
-#                  databases are never removed.
+# Never touched: the SSH server, its settings, and the SSH users you created —
+# removing them could lock you out of the server.
+#
+# Options (environment variables, placed after sudo):
+#   T11N_YES=1        do not ask for confirmation
+#   T11N_KEEP_DATA=1  keep websites, apps, databases, mailboxes, Docker data and backups
 set -euo pipefail
 
+say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
+
+main() {
 [ "$(id -u)" -eq 0 ] || { echo "run as root (pipe into: sudo bash)" >&2; exit 1; }
-say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-PURGE=${T11N_PURGE:-0}
+KEEP=${T11N_KEEP_DATA:-0}
+TRACK=/etc/t11n/installed.json
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 
-say "Stopping t11n services"
-systemctl disable --now t11n-panel t11n-agent 2>/dev/null || true
-rm -f /etc/systemd/system/t11n-panel.service /etc/systemd/system/t11n-agent.service
+# ---------------------------------------------------------------- confirm
+if [ "${T11N_YES:-0}" != 1 ]; then
+  { : </dev/tty; } 2>/dev/null || { echo "No terminal to confirm on. Run again with T11N_YES=1." >&2; exit 1; }
+  {
+    echo
+    echo "This removes T11N Panel and everything it installed."
+    if [ "$KEEP" = 1 ]; then
+      echo "Data is KEPT: /srv, /var/backups/t11n, databases, mailboxes and Docker data."
+    else
+      printf '\033[1;31m%s\033[0m\n' "All websites, apps, databases, mailboxes, containers and local backups are DELETED."
+      echo "(To keep them, stop here and run again with T11N_KEEP_DATA=1.)"
+    fi
+    printf 'Type "yes" to continue: '
+  } >/dev/tty
+  read -r REPLY </dev/tty || REPLY=""
+  [ "$REPLY" = yes ] || { echo "Cancelled: nothing was changed." >&2; exit 1; }
+fi
 
-if [ "$PURGE" = 1 ]; then
-  say "Removing apps"
-  for u in /etc/systemd/system/t11n-app-*.service; do
-    [ -e "$u" ] || continue
-    systemctl disable --now "$(basename "$u")" 2>/dev/null || true
-    rm -f "$u"
+# ---------------------------------------------------------------- what we added
+PKGS=() REPOS=()
+if [ -s "$TRACK" ] && command -v jq >/dev/null; then
+  mapfile -t PKGS < <(jq -r '.packages // [] | .[]' "$TRACK")
+  mapfile -t REPOS < <(jq -r '.repos // [] | .[]' "$TRACK")
+else
+  warn "No install record found (panel older than v0.3): system packages are left alone."
+fi
+PORT=$(sed -n 's/.*"listen"[^:]*: *"[^"]*:\([0-9]*\)".*/\1/p' /etc/t11n/config.json 2>/dev/null | head -1 || true)
+added() { local p; for p in "${PKGS[@]}"; do [ "$p" = "$1" ] && return 0; done; return 1; }
+installed() { dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 ~ /^i/ {print $2}' | sort -u; }
+
+# ---------------------------------------------------------------- stop & remove
+say "Stopping the panel"
+systemctl disable --now t11n-panel t11n-agent >/dev/null 2>&1 || true
+
+say "Removing apps"
+for u in /etc/systemd/system/t11n-app-*.service; do
+  [ -e "$u" ] || continue
+  systemctl disable --now "$(basename "$u")" >/dev/null 2>&1 || true
+  rm -f "$u"
+done
+if command -v docker >/dev/null; then
+  for f in /srv/compose/*/compose.yaml; do
+    [ -e "$f" ] || continue
+    if [ "$KEEP" = 1 ]; then docker compose -f "$f" down >/dev/null 2>&1 || true
+    else docker compose -f "$f" down -v >/dev/null 2>&1 || true; fi
   done
-  say "Removing websites, PHP pools and certificates"
-  rm -f /etc/nginx/conf.d/t11n-*.conf
-  find /etc/php -path '*/fpm/pool.d/t11n-*.conf' -delete 2>/dev/null || true
-  for s in /etc/php/*/fpm; do
-    [ -d "$s" ] && systemctl restart "php$(basename "$(dirname "$s")")-fpm" 2>/dev/null || true
+fi
+
+say "Removing website configuration"
+rm -f /etc/nginx/conf.d/t11n-*.conf /etc/apache2/sites-enabled/t11n-*.conf /etc/apache2/sites-available/t11n-*.conf \
+  /etc/apache2/conf-enabled/t11n.conf /etc/apache2/conf-available/t11n.conf /etc/fail2ban/jail.d/t11n.local /etc/cron.d/t11n
+for pool in /etc/php/*/fpm/pool.d/t11n-*.conf; do
+  [ -e "$pool" ] || continue
+  v=$(echo "$pool" | cut -d/ -f4)
+  rm -f "$pool"
+  systemctl restart "php$v-fpm" >/dev/null 2>&1 || true
+done
+if [ -n "$PORT" ] && command -v ufw >/dev/null; then ufw delete allow "$PORT/tcp" >/dev/null 2>&1 || true; fi
+
+# ---------------------------------------------------------------- packages
+if [ "${#PKGS[@]}" -gt 0 ] && command -v apt-get >/dev/null; then
+  HAVE=$(installed)
+  CAND=()
+  for p in "${PKGS[@]}"; do
+    case "$p" in openssh-*|sudo) continue ;; esac
+    grep -qxF -- "$p" <<<"$HAVE" && CAND+=("$p")
   done
-  command -v nginx >/dev/null && nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
-  say "Removing cron jobs and files"
-  rm -f /etc/cron.d/t11n
-  rm -rf /srv/apps /srv/www /srv/compose /var/backups/t11n /var/log/t11n /var/lib/t11n-acme
-  say "Removing app and site users"
-  for u in $(getent passwd | cut -d: -f1 | grep -E '^(app|site)-' || true); do
+  if [ "${#CAND[@]}" -gt 0 ]; then
+    say "Removing the software installed by the panel"
+    for s in nginx apache2 mariadb postgresql redis-server docker docker.socket containerd postfix dovecot opendkim pure-ftpd fail2ban; do
+      for p in "${CAND[@]}"; do case "$p" in "${s%.*}"|"${s%.*}"-*|docker-ce|containerd.io) systemctl stop "$s" >/dev/null 2>&1 || true; break ;; esac; done
+    done
+    if added ufw; then ufw --force disable >/dev/null 2>&1 || true; fi
+    # Simulate first. If removing a package would also remove something we did
+    # not install, that package is in use by your own software: keep it.
+    removes() { apt-get -s remove "$@" 2>/dev/null | awk '$1 == "Remv" || $1 == "Inst" {print $2}' | sort -u; }
+    GONE=("${CAND[@]}")
+    while [ "${#GONE[@]}" -gt 0 ]; do
+      MINE=$(printf '%s\n' "${GONE[@]}" | sort -u)
+      [ -n "$(comm -23 <(removes "${GONE[@]}") <(echo "$MINE"))" ] || break
+      NEXT=()
+      for p in "${GONE[@]}"; do
+        [ -n "$(comm -23 <(removes "$p") <(echo "$MINE"))" ] || NEXT+=("$p")
+      done
+      [ "${#NEXT[@]}" -lt "${#GONE[@]}" ] || { GONE=(); break; }
+      GONE=("${NEXT[@]}")
+    done
+    VERB=purge
+    [ "$KEEP" = 1 ] && VERB=remove
+    if [ "${#GONE[@]}" -gt 0 ]; then
+      apt-get -o DPkg::Lock::Timeout=600 "$VERB" -y -qq "${GONE[@]}" >/dev/null </dev/null || warn "apt could not remove everything; see: apt-get $VERB ${GONE[*]}"
+    fi
+    LEFT=$(comm -12 <(printf '%s\n' "${CAND[@]}" | sort -u) <(installed) | tr '\n' ' ')
+    [ -z "$LEFT" ] || say "Kept because other software needs them: $LEFT"
+  fi
+fi
+for r in "${REPOS[@]}"; do
+  case "$r" in *..*) ;; /etc/apt/*) rm -f -- "$r" ;; esac
+done
+
+# ---------------------------------------------------------------- data of removed software
+gone() { added "$1" && ! installed | grep -qxF -- "$1"; }
+if [ "$KEEP" != 1 ]; then
+  say "Deleting data"
+  if gone mariadb-server; then rm -rf /var/lib/mysql; installed | grep -qE '^(mariadb|mysql)-common$' || rm -rf /etc/mysql; fi
+  if gone postgresql; then rm -rf /var/lib/postgresql /etc/postgresql /var/log/postgresql; fi
+  if gone redis-server; then rm -rf /var/lib/redis /etc/redis; fi
+  if gone docker-ce; then rm -rf /var/lib/docker /var/lib/containerd /etc/docker; fi
+  if gone dovecot-core; then rm -rf /etc/dovecot /var/lib/dovecot; fi
+  if gone postfix; then rm -rf /etc/postfix /var/lib/postfix /var/spool/postfix; fi
+  if gone opendkim; then rm -rf /etc/opendkim /etc/opendkim.conf; fi
+  rm -rf /var/mail/vhosts /srv/apps /srv/sites /srv/www /srv/compose /var/backups/t11n
+fi
+if gone nginx; then rm -rf /etc/nginx /var/log/nginx; fi
+if gone apache2; then rm -rf /etc/apache2 /var/log/apache2 /var/lib/apache2; fi
+if gone pure-ftpd; then rm -rf /etc/pure-ftpd /etc/ssl/private/pure-ftpd.pem; fi
+if gone fail2ban; then rm -rf /etc/fail2ban /var/lib/fail2ban; fi
+if ! installed | grep -qx ufw; then rm -rf /etc/ufw; fi
+if ! installed | grep -q '^php' && [ "${#REPOS[@]}" -gt 0 ]; then rm -rf /etc/php; fi
+
+# ---------------------------------------------------------------- users & panel
+drop_user() { if id "$1" >/dev/null 2>&1; then userdel "$1" 2>/dev/null || true; fi; }
+if gone polkitd; then drop_user polkitd; fi
+if [ "$KEEP" != 1 ]; then
+  if gone mariadb-server; then drop_user mysql; drop_user _galera; fi
+  if gone postgresql; then drop_user postgres; fi
+  if gone opendkim; then drop_user opendkim; fi
+  if gone postfix; then rm -f /etc/aliases /etc/aliases.db /etc/mailname; fi
+  for u in $(getent passwd | cut -d: -f1 | grep -E '^(app|site)-' || true) vmail; do
+    id "$u" >/dev/null 2>&1 || continue
+    pkill -KILL -u "$u" 2>/dev/null || true
     userdel "$u" 2>/dev/null || true
   done
 fi
+userdel t11n-pma 2>/dev/null || true
 
 say "Removing the panel"
-rm -f /usr/local/bin/t11n /usr/local/bin/t11n.new
-rm -rf /var/lib/t11n /run/t11n
-if [ "$PURGE" = 1 ]; then
-  rm -rf /etc/t11n /opt/t11n
-else
-  # Running apps read /etc/t11n/apps/*.env and runtimes in /opt/t11n; nginx uses /etc/t11n/certs.
-  rm -rf /etc/t11n/config.json /etc/t11n/tls /etc/t11n/acme /etc/t11n/s3.json
-fi
+rm -f /etc/systemd/system/t11n-panel.service /etc/systemd/system/t11n-agent.service /usr/local/bin/t11n /usr/local/bin/t11n.new
+rm -rf /etc/t11n /var/lib/t11n /var/lib/t11n-acme /var/lib/t11n-tools /var/log/t11n /run/t11n /opt/t11n
 userdel t11n 2>/dev/null || true
 systemctl daemon-reload
+systemctl reset-failed 't11n-*' 2>/dev/null || true
+for s in nginx apache2; do systemctl is-active -q "$s" 2>/dev/null && systemctl reload "$s" 2>/dev/null || true; done
 
 echo
 say "T11N Panel has been removed."
-[ "$PURGE" = 1 ] || echo "   Apps, websites and backups were kept. Run with T11N_PURGE=1 to remove them too."
-echo "   Installed packages (nginx, ufw, databases, Docker…) were not touched."
+[ "$KEEP" != 1 ] || echo "   Your data was kept in /srv, /var/backups/t11n, /var/lib and /var/mail/vhosts."
+[ ! -f /etc/ssh/sshd_config.d/00-t11n.conf ] || echo "   Your SSH settings were kept (/etc/ssh/sshd_config.d/00-t11n.conf) so you are not locked out."
+for p in "${PKGS[@]}"; do
+  [ "$p" != openssh-server ] || echo "   The SSH server was kept too. To remove it: apt-get purge openssh-server"
+done
+echo
+}
+
+main "$@"

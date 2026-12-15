@@ -33,7 +33,7 @@ func newRustup(p Paths) *rustup {
 func (r *rustup) Info(context.Context) Info {
 	i := Info{Name: "rust", Title: "Rust", Backend: "rustup", Available: fileExists(r.bin)}
 	if !i.Available {
-		i.Hint = "rustup not found at " + r.bin
+		i.Hint = "set up on first use"
 	}
 	return i
 }

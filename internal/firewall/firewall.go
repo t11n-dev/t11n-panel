@@ -202,3 +202,32 @@ func Delete(ctx context.Context, n int, panelPort int) error {
 	}
 	return errors.New("rule not found")
 }
+
+// Open allows ports ("80", "40000:40100") if ufw is active; otherwise nothing.
+func Open(ctx context.Context, ports ...string) {
+	if !Installed() {
+		return
+	}
+	if out, _ := sysx.Output(ctx, sysx.Opts{}, "ufw", "status"); !strings.Contains(string(out), "Status: active") {
+		return
+	}
+	for _, p := range ports {
+		sysx.Output(ctx, sysx.Opts{}, "ufw", "allow", p+"/tcp")
+	}
+}
+
+// Close removes allow rules added by Open.
+func Close(ctx context.Context, ports ...string) {
+	if !Installed() {
+		return
+	}
+	for _, p := range ports {
+		sysx.Output(ctx, sysx.Opts{}, "ufw", "delete", "allow", p+"/tcp")
+	}
+}
+
+// Uninstall turns ufw off and removes it.
+func Uninstall(ctx context.Context, log sysx.LogFunc) error {
+	sysx.Output(ctx, sysx.Opts{}, "ufw", "--force", "disable")
+	return sysx.AptPurge(ctx, log, "ufw")
+}

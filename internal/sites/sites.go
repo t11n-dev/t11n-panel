@@ -1,4 +1,5 @@
-// Package sites manages nginx virtual hosts: reverse proxy (to an app or
+// Package sites manages virtual hosts on the installed web server (nginx or
+// Apache — the user picks one in the App Store): reverse proxy (to an app or
 // any local URL), static files, or PHP via a per-site PHP-FPM pool running
 // as the site's own user. TLS via Let's Encrypt (package acme).
 package sites
@@ -8,22 +9,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"text/template"
+	"time"
 
 	"t11n/panel/internal/acme"
 	"t11n/panel/internal/sysx"
 	"t11n/panel/internal/validate"
 )
 
-const (
-	Root       = "/srv/sites"
-	confDir    = "/etc/nginx/conf.d"
-	commonConf = "/etc/nginx/conf.d/t11n-00-common.conf"
-)
+// Root holds one folder per website, named after its main domain:
+// /srv/www/example.com/public_html.
+const Root = "/srv/www"
 
 type Spec struct {
 	Name       string   `json:"name"`
@@ -64,6 +65,9 @@ func (s *Spec) Validate() error {
 	}
 	switch s.Type {
 	case "proxy":
+		if s.Upstream != "" && !strings.Contains(s.Upstream, "://") {
+			s.Upstream = "http://" + s.Upstream
+		}
 		if !upstreamRe.MatchString(s.Upstream) {
 			return errors.New("upstream must look like http://127.0.0.1:3000")
 		}
@@ -92,8 +96,28 @@ func (s *Spec) Validate() error {
 }
 
 func UserName(site string) string { return "site-" + site }
-func Dir(site string) string      { return filepath.Join(Root, site) }
-func confPath(site string) string { return filepath.Join(confDir, "t11n-"+site+".conf") }
+
+// Dir is the site's folder: the home of its system user, which is set to
+// /srv/www/<main domain> when the site is created.
+func Dir(site string) string {
+	if u, err := sysx.LookupUser(UserName(site)); err == nil && filepath.IsAbs(u.Home) && len(u.Home) > len("/srv/") {
+		return u.Home
+	}
+	return filepath.Join(Root, site)
+}
+
+// newDir picks the folder for a site being created: /srv/www/<main domain>,
+// or /srv/www/<name> if that folder already belongs to someone else.
+func newDir(s Spec) string {
+	if _, err := sysx.LookupUser(UserName(s.Name)); err == nil {
+		return Dir(s.Name)
+	}
+	d := filepath.Join(Root, strings.TrimPrefix(s.Domains[0], "*."))
+	if _, err := os.Stat(d); err == nil {
+		return filepath.Join(Root, s.Name)
+	}
+	return d
+}
 func poolPath(v, site string) string {
 	return filepath.Join("/etc/php", v, "fpm", "pool.d", "t11n-"+site+".conf")
 }
@@ -181,17 +205,29 @@ server {
 
 type view struct {
 	Spec
-	ServerNames string
-	DocRoot     string
-	HasCert     bool
-	CertDir     string
+	ServerNames   string
+	Aliases       string // apache ServerAlias
+	WSUpstream    string // apache websocket target
+	UpstreamSlash string
+	BodyBytes     int64 // apache LimitRequestBody (max 2 GiB)
+	DocRoot       string
+	HasCert       bool
+	CertDir       string
 }
 
-func render(s Spec, hasCert bool) ([]byte, error) {
+func render(w Server, s Spec, hasCert bool) ([]byte, error) {
 	v := view{Spec: s, ServerNames: strings.Join(s.Domains, " "), HasCert: hasCert, CertDir: acme.CertDir(s.Name)}
 	v.DocRoot = filepath.Join(Dir(s.Name), s.Root)
+	v.Aliases = strings.Join(s.Domains[1:], " ")
+	v.WSUpstream = "ws" + strings.TrimPrefix(s.Upstream, "http")
+	v.UpstreamSlash = strings.TrimSuffix(s.Upstream, "/") + "/"
+	v.BodyBytes = min(int64(s.MaxBodyMB)<<20, 2147483647)
 	var b bytes.Buffer
-	err := tmpl.Execute(&b, v)
+	t := tmpl
+	if w == Apache {
+		t = apacheTmpl
+	}
+	err := t.Execute(&b, v)
 	return b.Bytes(), err
 }
 
@@ -213,45 +249,6 @@ php_admin_value[post_max_size] = %[4]dM
 php_admin_flag[expose_php] = off
 `
 
-func NginxInstalled() bool { return sysx.IsFile("/usr/sbin/nginx") }
-
-func InstallNginx(ctx context.Context, log sysx.LogFunc) error {
-	if err := sysx.AptInstall(ctx, log, "nginx"); err != nil {
-		return err
-	}
-	return sysx.Systemctl(ctx, "enable", "--now", "nginx")
-}
-
-func Reload(ctx context.Context) error {
-	if out, err := sysx.Combined(ctx, sysx.Opts{}, "nginx", "-t"); err != nil {
-		return fmt.Errorf("nginx config test failed: %s", strings.TrimSpace(string(out)))
-	}
-	return sysx.Systemctl(ctx, "reload", "nginx")
-}
-
-// writeConf writes the vhost, tests nginx, and restores the old file on failure.
-func writeConf(ctx context.Context, s Spec, hasCert bool) error {
-	conf, err := render(s, hasCert)
-	if err != nil {
-		return err
-	}
-	path := confPath(s.Name)
-	old, oldErr := os.ReadFile(path)
-	if err := sysx.WriteFile(path, conf, 0o644, -1, -1); err != nil {
-		return err
-	}
-	if err := Reload(ctx); err != nil {
-		if oldErr == nil {
-			sysx.WriteFile(path, old, 0o644, -1, -1)
-		} else {
-			os.Remove(path)
-		}
-		Reload(ctx)
-		return err
-	}
-	return nil
-}
-
 const defaultPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%[1]s</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0d12;color:#e6e8ee}
 main{text-align:center;padding:2rem}h1{font-size:1.75rem;margin:.75rem 0 .25rem}p{color:#8b93a7;margin:0}
@@ -265,17 +262,19 @@ func Apply(ctx context.Context, s Spec, log sysx.LogFunc) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	if !NginxInstalled() {
-		return errors.New("nginx is not installed")
+	w := Active()
+	if w == None {
+		return errors.New("no web server installed: install nginx or Apache in the App Store")
 	}
-	if err := sysx.WriteFile(commonConf, []byte(common), 0o644, -1, -1); err != nil {
+	if err := writeCommon(ctx, w); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(acme.Webroot, ".well-known", "acme-challenge"), 0o755); err != nil {
 		return err
 	}
 	if s.Type != "proxy" {
-		dir := Dir(s.Name)
+		dir := newDir(s)
+		log("▸ Website folder: " + dir)
 		u, err := sysx.EnsureSystemUser(ctx, UserName(s.Name), dir)
 		if err != nil {
 			return err
@@ -300,8 +299,8 @@ func Apply(ctx context.Context, s Spec, log sysx.LogFunc) error {
 	}
 
 	hasCert := s.SSL && acme.HasCert(s.Name, s.Domains)
-	log("▸ Writing nginx config")
-	if err := writeConf(ctx, s, hasCert); err != nil {
+	log("▸ Writing " + string(w) + " config")
+	if err := writeConf(ctx, w, s, hasCert); err != nil {
 		return err
 	}
 	if s.SSL && !hasCert {
@@ -309,7 +308,7 @@ func Apply(ctx context.Context, s Spec, log sysx.LogFunc) error {
 			return err
 		}
 		log("▸ Enabling HTTPS")
-		if err := writeConf(ctx, s, true); err != nil {
+		if err := writeConf(ctx, w, s, true); err != nil {
 			return err
 		}
 	}
@@ -335,8 +334,28 @@ func applyPool(ctx context.Context, s Spec, u sysx.User) error {
 		os.Remove(poolPath(s.PHPVersion, s.Name))
 		return fmt.Errorf("php-fpm config test failed: %s", strings.TrimSpace(string(out)))
 	}
+	return reloadFPM(ctx, svc, "/run/php/t11n-"+s.Name+".sock")
+}
+
+// reloadFPM applies a pool change and waits for its socket: systemd reports
+// the reload as done before PHP-FPM is listening, which would show as a 502.
+func reloadFPM(ctx context.Context, svc, sock string) error {
 	sysx.Systemctl(ctx, "enable", svc)
-	return sysx.Systemctl(ctx, "reload-or-restart", svc)
+	if err := sysx.Systemctl(ctx, "reload-or-restart", svc); err != nil {
+		return err
+	}
+	for range 50 {
+		if c, err := net.DialTimeout("unix", sock, time.Second); err == nil {
+			c.Close()
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return errors.New(svc + " did not open " + sock)
 }
 
 // removePools deletes the site's pool from every PHP version except keep.
@@ -361,16 +380,22 @@ func IssueCert(ctx context.Context, s Spec, log sysx.LogFunc) error {
 		return err
 	}
 	s.SSL = true
-	return writeConf(ctx, s, true)
+	w := Active()
+	if w == None {
+		return errors.New("no web server installed")
+	}
+	return writeConf(ctx, w, s, true)
 }
 
 func Delete(ctx context.Context, name string, purge bool) error {
 	if err := validate.Name(name); err != nil {
 		return err
 	}
-	os.Remove(confPath(name))
+	for _, w := range []Server{Nginx, Apache} {
+		removeConf(w, name)
+	}
 	removePools(ctx, name, "")
-	if NginxInstalled() {
+	if w := Active(); w != None {
 		Reload(ctx)
 	}
 	acme.Remove(name)
@@ -386,6 +411,19 @@ func Delete(ctx context.Context, name string, purge bool) error {
 type CertInfo struct {
 	Site     string `json:"site"`
 	NotAfter string `json:"not_after"`
+}
+
+// Dirs maps each site that has a folder to its path.
+func Dirs() map[string]string {
+	res := map[string]string{}
+	b, _ := os.ReadFile("/etc/passwd")
+	for _, l := range strings.Split(string(b), "\n") {
+		p := strings.Split(l, ":")
+		if len(p) > 5 && strings.HasPrefix(p[0], "site-") {
+			res[strings.TrimPrefix(p[0], "site-")] = p[5]
+		}
+	}
+	return res
 }
 
 func Certs() map[string]acme.Meta {

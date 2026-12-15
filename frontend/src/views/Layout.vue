@@ -10,7 +10,7 @@ import type { MenuOption } from 'naive-ui'
 import {
   LayoutDashboard, Rocket, Globe, Database, Container, Cpu, FolderOpen, SquareTerminal, Activity, Shield, Clock,
   Archive, Settings, Sun, Moon, Monitor, Languages, LogOut, KeyRound, ListChecks, CircleCheck, CircleX, PanelLeft,
-  ArrowUpCircle,
+  ArrowUpCircle, Store, Link2, Mail, Users,
 } from 'lucide-vue-next'
 import AppLogo from '../components/AppLogo.vue'
 import { get, logout, post, newerVersion, ApiError } from '../api'
@@ -34,10 +34,13 @@ const link = (to: string, label: string, c: Component): MenuOption => ({
 
 const menu = computed<MenuOption[]>(() => [
   link('/', t('nav.dashboard'), LayoutDashboard),
+  link('/store', t('nav.store'), Store),
   { type: 'group', key: 'g-deploy', label: t('nav.group.deploy'), children: [
     link('/apps', t('nav.apps'), Rocket),
     link('/sites', t('nav.sites'), Globe),
+    link('/domains', t('nav.domains'), Link2),
     link('/databases', t('nav.databases'), Database),
+    link('/mail', t('nav.mail'), Mail),
     link('/docker', t('nav.docker'), Container),
   ] },
   { type: 'group', key: 'g-server', label: t('nav.group.server'), children: [
@@ -47,6 +50,7 @@ const menu = computed<MenuOption[]>(() => [
     link('/services', t('nav.services'), Activity),
   ] },
   { type: 'group', key: 'g-ops', label: t('nav.group.ops'), children: [
+    link('/users', t('nav.users'), Users),
     link('/firewall', t('nav.firewall'), Shield),
     link('/cron', t('nav.cron'), Clock),
     link('/backups', t('nav.backups'), Archive),

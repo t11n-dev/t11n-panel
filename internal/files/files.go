@@ -32,7 +32,7 @@ var protected = map[string]bool{
 	"/": true, "/bin": true, "/boot": true, "/dev": true, "/etc": true, "/home": true, "/lib": true,
 	"/lib64": true, "/opt": true, "/proc": true, "/root": true, "/run": true, "/sbin": true, "/srv": true,
 	"/sys": true, "/usr": true, "/var": true, "/var/lib": true, "/usr/local": true, "/usr/local/bin": true,
-	"/opt/t11n": true, "/etc/t11n": true, "/var/lib/t11n": true, "/srv/apps": true, "/srv/sites": true,
+	"/opt/t11n": true, "/etc/t11n": true, "/var/lib/t11n": true, "/srv/apps": true, "/srv/sites": true, "/srv/www": true,
 }
 
 type Entry struct {

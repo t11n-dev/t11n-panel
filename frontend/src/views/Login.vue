@@ -20,6 +20,7 @@ const loading = ref(false)
 const codeInput = ref<InstanceType<typeof NInput>>()
 
 async function submit() {
+  if (loading.value) return
   error.value = ''
   loading.value = true
   try {
@@ -80,11 +81,11 @@ const features = [
               <n-input v-model:value="username" size="large" autocomplete="username" />
             </n-form-item>
             <n-form-item :label="t('login.password')">
-              <n-input v-model:value="password" size="large" type="password" show-password-on="click" autocomplete="current-password" @keyup.enter="submit" />
+              <n-input v-model:value="password" size="large" type="password" show-password-on="click" autocomplete="current-password" />
             </n-form-item>
           </template>
           <n-form-item v-else :label="t('login.code')">
-            <n-input ref="codeInput" v-model:value="code" size="large" maxlength="6" placeholder="123456" inputmode="numeric" autocomplete="one-time-code" class="mono" @keyup.enter="submit" />
+            <n-input ref="codeInput" v-model:value="code" size="large" maxlength="6" placeholder="123456" inputmode="numeric" autocomplete="one-time-code" class="mono" />
           </n-form-item>
           <n-alert v-if="error" type="error" :show-icon="false" style="margin-bottom: 14px">{{ error }}</n-alert>
           <n-button type="primary" size="large" block :loading="loading" attr-type="submit">{{ t('login.submit') }}</n-button>
@@ -99,7 +100,7 @@ const features = [
 .login {
   display: grid;
   grid-template-columns: minmax(380px, 1fr) minmax(400px, 1fr);
-  min-height: 100%;
+  min-height: 100vh;
 }
 .hero {
   position: relative;

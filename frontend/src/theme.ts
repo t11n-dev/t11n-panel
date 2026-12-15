@@ -48,10 +48,11 @@ const shared: GlobalThemeOverrides = {
     heightMedium: '36px',
   },
   Card: { borderRadius: '14px', paddingMedium: '20px 22px' },
-  Button: { fontWeight: '500', paddingMedium: '0 16px' },
+  Button: { fontWeight: '500', paddingMedium: '0 16px', textColorPrimary: '#fff', textColorHoverPrimary: '#fff', textColorPressedPrimary: '#fff', textColorFocusPrimary: '#fff', textColorDisabledPrimary: '#fff' },
   DataTable: { thFontWeight: '600', borderRadius: '12px' },
   Tag: { borderRadius: '6px' },
   Drawer: { bodyPadding: '20px 24px' },
+  Tabs: { tabColorSegment: '#6366f1', tabTextColorActiveSegment: '#fff', tabTextColorHoverSegment: '#818cf8' },
   Menu: { borderRadius: '8px', itemHeight: '38px' },
 }
 

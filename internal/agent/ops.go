@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"t11n/panel/internal/apps"
@@ -17,12 +18,17 @@ import (
 	"t11n/panel/internal/docker"
 	"t11n/panel/internal/files"
 	"t11n/panel/internal/firewall"
+	"t11n/panel/internal/ftp"
+	"t11n/panel/internal/mail"
 	"t11n/panel/internal/runtime"
 	"t11n/panel/internal/selfupdate"
 	"t11n/panel/internal/services"
 	"t11n/panel/internal/sites"
+	"t11n/panel/internal/software"
+	"t11n/panel/internal/sshx"
 	"t11n/panel/internal/sysx"
 	"t11n/panel/internal/terminal"
+	"t11n/panel/internal/validate"
 )
 
 // Deps is what the agent's operations need.
@@ -111,6 +117,28 @@ type (
 		Create dbs.CreateReq `json:"create,omitempty"`
 		User   string        `json:"user,omitempty"`
 		Pass   string        `json:"password,omitempty"`
+		Revoke bool          `json:"revoke,omitempty"`
+	}
+	IPParams struct {
+		ServerIP string `json:"server_ip"`
+	}
+	MailParams struct {
+		Address  string `json:"address,omitempty"` // mailbox, alias source or domain
+		Password string `json:"password,omitempty"`
+		QuotaMB  int    `json:"quota_mb"`
+		Dest     string `json:"dest,omitempty"`
+	}
+	FTPParams struct {
+		Name     string `json:"name"`
+		Password string `json:"password,omitempty"`
+		Owner    string `json:"owner,omitempty"`
+	}
+	SSHUserParams struct {
+		Name       string         `json:"name"`
+		Update     sshx.UpdateReq `json:"update"`
+		RemoveHome bool           `json:"remove_home,omitempty"`
+		Key        string         `json:"key,omitempty"`
+		Index      int            `json:"index"`
 	}
 	IDAction struct {
 		ID     string `json:"id"`
@@ -202,11 +230,18 @@ func RegisterOps(s *Server, d Deps) {
 			}
 			defer reg.Lock(p.Name)()
 			if install {
+				if err := reg.Setup(ctx, p.Name, runtime.LogFunc(log)); err != nil {
+					return nil, err
+				}
 				return ok(prov.Install(ctx, p.Version, runtime.LogFunc(log)))
 			}
 			return ok(prov.Uninstall(ctx, p.Version, runtime.LogFunc(log)))
 		})
 	}
+	s.Handle("runtime.setup", 15*time.Minute, h(func(ctx context.Context, p RuntimeParams, log sysx.LogFunc) (any, error) {
+		defer reg.Lock(p.Name)()
+		return ok(reg.Setup(ctx, p.Name, runtime.LogFunc(log)))
+	}))
 	s.Handle("runtime.install", 45*time.Minute, mutate(true))
 	s.Handle("runtime.uninstall", 10*time.Minute, mutate(false))
 
@@ -235,7 +270,7 @@ func RegisterOps(s *Server, d Deps) {
 	s.Handle("app.delete", medium, h(func(ctx context.Context, p DeleteParams, _ sysx.LogFunc) (any, error) {
 		return ok(am.Delete(ctx, p.Name, p.Purge))
 	}))
-	s.Handle("app.deploykey", quick, h(func(ctx context.Context, p NameParams, _ sysx.LogFunc) (any, error) {
+	s.Handle("app.deploykey", medium, h(func(ctx context.Context, p NameParams, _ sysx.LogFunc) (any, error) {
 		k, err := am.DeployKey(ctx, p.Name)
 		return map[string]string{"key": k}, err
 	}))
@@ -245,20 +280,20 @@ func RegisterOps(s *Server, d Deps) {
 
 	// --- sites -------------------------------------------------------------
 	s.Handle("nginx.status", quick, h(func(ctx context.Context, _ none, _ sysx.LogFunc) (any, error) {
-		st := map[string]any{"installed": sites.NginxInstalled(), "running": false, "certs": sites.Certs()}
-		if sites.NginxInstalled() {
-			st["running"] = sysx.Systemctl(ctx, "is-active", "--quiet", "nginx") == nil
-		}
-		return st, nil
-	}))
-	s.Handle("nginx.install", long, h(func(ctx context.Context, _ none, log sysx.LogFunc) (any, error) {
-		return ok(sites.InstallNginx(ctx, log))
+		w, up := sites.Status(ctx)
+		return map[string]any{"installed": w != sites.None, "server": string(w), "running": up, "certs": sites.Certs(), "dirs": sites.Dirs()}, nil
 	}))
 	s.Handle("site.apply", medium, h(func(ctx context.Context, p sites.Spec, log sysx.LogFunc) (any, error) {
-		return ok(sites.Apply(ctx, p, log))
+		if err := sites.Apply(ctx, p, log); err != nil {
+			return nil, err
+		}
+		return ok(mail.UseCertOf(ctx, p.Domains))
 	}))
 	s.Handle("site.cert", medium, h(func(ctx context.Context, p sites.Spec, log sysx.LogFunc) (any, error) {
-		return ok(sites.IssueCert(ctx, p, log))
+		if err := sites.IssueCert(ctx, p, log); err != nil {
+			return nil, err
+		}
+		return ok(mail.UseCertOf(ctx, p.Domains))
 	}))
 	s.Handle("site.delete", medium, h(func(ctx context.Context, p DeleteParams, _ sysx.LogFunc) (any, error) {
 		return ok(sites.Delete(ctx, p.Name, p.Purge))
@@ -273,7 +308,7 @@ func RegisterOps(s *Server, d Deps) {
 		}
 		res := map[string]string{}
 		for _, kind := range []string{"access", "error"} {
-			out, _ := sysx.Output(ctx, sysx.Opts{}, "tail", "-n", itoa(n), "/var/log/nginx/t11n-"+p.Name+"."+kind+".log")
+			out, _ := sysx.Output(ctx, sysx.Opts{}, "tail", "-n", itoa(n), sites.LogFile(p.Name, kind))
 			res[kind] = string(out)
 		}
 		return res, nil
@@ -300,6 +335,98 @@ func RegisterOps(s *Server, d Deps) {
 	}))
 	s.Handle("db.password", time.Minute, h(func(ctx context.Context, p EngineParams, _ sysx.LogFunc) (any, error) {
 		return ok(dbs.SetPassword(ctx, p.Engine, p.User, p.Pass))
+	}))
+
+	s.Handle("db.createuser", time.Minute, h(func(ctx context.Context, p EngineParams, _ sysx.LogFunc) (any, error) {
+		return ok(dbs.CreateUser(ctx, p.Engine, p.User, p.Pass))
+	}))
+	s.Handle("db.grant", time.Minute, h(func(ctx context.Context, p EngineParams, _ sysx.LogFunc) (any, error) {
+		return ok(dbs.Grant(ctx, p.Engine, p.User, p.Name, p.Revoke))
+	}))
+
+	// --- app store -----------------------------------------------------------
+	s.Handle("software.list", quick, h(func(ctx context.Context, _ none, _ sysx.LogFunc) (any, error) {
+		return software.List(ctx), nil
+	}))
+	s.Handle("software.install", long, h(func(ctx context.Context, p software.Params, log sysx.LogFunc) (any, error) {
+		return ok(software.Install(ctx, p, phpFor(reg), log))
+	}))
+	s.Handle("software.uninstall", long, h(func(ctx context.Context, p software.Params, log sysx.LogFunc) (any, error) {
+		return ok(software.Uninstall(ctx, p, log))
+	}))
+
+	// --- mail ------------------------------------------------------------------
+	s.Handle("mail.status", quick, h(func(ctx context.Context, p IPParams, _ sysx.LogFunc) (any, error) {
+		return mail.Get(ctx, p.ServerIP), nil
+	}))
+	s.Handle("mail.domain.add", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.AddDomain(ctx, p.Address))
+	}))
+	s.Handle("mail.domain.delete", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.DeleteDomain(ctx, p.Address))
+	}))
+	s.Handle("mail.box.add", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.AddMailbox(ctx, p.Address, p.Password, p.QuotaMB))
+	}))
+	s.Handle("mail.box.update", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.UpdateMailbox(ctx, p.Address, p.Password, p.QuotaMB))
+	}))
+	s.Handle("mail.box.delete", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.DeleteMailbox(ctx, p.Address))
+	}))
+	s.Handle("mail.alias.add", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.AddAlias(ctx, p.Address, p.Dest))
+	}))
+	s.Handle("mail.alias.delete", time.Minute, h(func(ctx context.Context, p MailParams, _ sysx.LogFunc) (any, error) {
+		return ok(mail.DeleteAlias(ctx, p.Address))
+	}))
+	s.Handle("mail.relay", time.Minute, h(func(ctx context.Context, p mail.Relay, _ sysx.LogFunc) (any, error) {
+		return ok(mail.SetRelay(ctx, p))
+	}))
+
+	// --- ftp -------------------------------------------------------------------
+	s.Handle("ftp.list", quick, h(func(ctx context.Context, _ none, _ sysx.LogFunc) (any, error) {
+		list, err := ftp.List()
+		return map[string]any{"installed": ftp.Installed(), "running": ftp.Running(ctx), "accounts": list}, err
+	}))
+	s.Handle("ftp.add", quick, h(func(ctx context.Context, p FTPParams, _ sysx.LogFunc) (any, error) {
+		return ok(ftp.Add(ctx, p.Name, p.Password, p.Owner))
+	}))
+	s.Handle("ftp.password", quick, h(func(ctx context.Context, p FTPParams, _ sysx.LogFunc) (any, error) {
+		return ok(ftp.SetPassword(ctx, p.Name, p.Password))
+	}))
+	s.Handle("ftp.delete", quick, h(func(ctx context.Context, p FTPParams, _ sysx.LogFunc) (any, error) {
+		return ok(ftp.Delete(ctx, p.Name))
+	}))
+
+	// --- ssh -------------------------------------------------------------------
+	s.Handle("ssh.status", quick, h(func(ctx context.Context, _ none, _ sysx.LogFunc) (any, error) {
+		us, err := sshx.Users(ctx)
+		return map[string]any{"config": sshx.Get(ctx), "users": us}, err
+	}))
+	s.Handle("ssh.save", time.Minute, h(func(ctx context.Context, p sshx.Config, _ sysx.LogFunc) (any, error) {
+		if validate.Port(p.Port) == nil {
+			firewall.Open(ctx, itoa(p.Port)) // before sshd moves there
+		}
+		return ok(sshx.Save(ctx, p))
+	}))
+	s.Handle("ssh.user.add", time.Minute, h(func(ctx context.Context, p sshx.CreateReq, _ sysx.LogFunc) (any, error) {
+		return ok(sshx.Create(ctx, p))
+	}))
+	s.Handle("ssh.user.update", time.Minute, h(func(ctx context.Context, p SSHUserParams, _ sysx.LogFunc) (any, error) {
+		return ok(sshx.Update(ctx, p.Name, p.Update))
+	}))
+	s.Handle("ssh.user.delete", time.Minute, h(func(ctx context.Context, p SSHUserParams, _ sysx.LogFunc) (any, error) {
+		return ok(sshx.Delete(ctx, p.Name, p.RemoveHome))
+	}))
+	s.Handle("ssh.keys", quick, h(func(ctx context.Context, p SSHUserParams, _ sysx.LogFunc) (any, error) {
+		return sshx.Keys(ctx, p.Name)
+	}))
+	s.Handle("ssh.key.add", quick, h(func(ctx context.Context, p SSHUserParams, _ sysx.LogFunc) (any, error) {
+		return ok(sshx.AddKey(ctx, p.Name, p.Key))
+	}))
+	s.Handle("ssh.key.delete", quick, h(func(ctx context.Context, p SSHUserParams, _ sysx.LogFunc) (any, error) {
+		return ok(sshx.DeleteKey(ctx, p.Name, p.Index))
 	}))
 
 	// --- docker --------------------------------------------------------------
@@ -434,7 +561,7 @@ func RegisterOps(s *Server, d Deps) {
 	}))
 
 	// --- cron ------------------------------------------------------------------
-	s.Handle("cron.apply", quick, h(func(ctx context.Context, p CronApply, _ sysx.LogFunc) (any, error) {
+	s.Handle("cron.apply", medium, h(func(ctx context.Context, p CronApply, _ sysx.LogFunc) (any, error) {
 		return ok(cron.Apply(ctx, p.Jobs))
 	}))
 	s.Handle("cron.run", long, h(func(ctx context.Context, p cron.Job, log sysx.LogFunc) (any, error) {
@@ -515,4 +642,39 @@ func RegisterOps(s *Server, d Deps) {
 	s.Handle("update.apply", 15*time.Minute, h(func(ctx context.Context, _ none, log sysx.LogFunc) (any, error) {
 		return ok(selfupdate.Update(ctx, d.Version, log))
 	}))
+}
+
+// phpFor returns the PHP version for panel tools: the newest installed one,
+// or a freshly installed default.
+func phpFor(reg *runtime.Registry) software.PHPInstaller {
+	return func(ctx context.Context, log sysx.LogFunc) (string, error) {
+		prov, err := reg.Get("php")
+		if err != nil {
+			return "", err
+		}
+		best := ""
+		if vs, err := prov.ListInstalled(ctx); err == nil {
+			for _, v := range vs {
+				best = max(best, v.Version)
+			}
+		}
+		if best != "" {
+			return best, nil
+		}
+		defer reg.Lock("php")()
+		if err := reg.Setup(ctx, "php", runtime.LogFunc(log)); err != nil {
+			return "", err
+		}
+		remote, err := prov.ListRemote(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range []string{"8.4", "8.3", "8.2"} {
+			if slices.Contains(remote, v) {
+				log("▸ Installing PHP " + v)
+				return v, prov.Install(ctx, v, runtime.LogFunc(log))
+			}
+		}
+		return "", errors.New("no supported PHP version available")
+	}
 }

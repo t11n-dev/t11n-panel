@@ -35,7 +35,7 @@ type Config struct {
 	// PanelGID owns the socket file so the panel user can connect. -1 = leave as is.
 	PanelGID int `json:"panel_gid"`
 
-	// ToolsDir holds mise, uv (installed by install.sh).
+	// ToolsDir holds mise and uv (installed on first use).
 	ToolsDir string `json:"tools_dir"`
 	// RuntimesDir holds every runtime the panel installs; it never touches the system PATH.
 	RuntimesDir string `json:"runtimes_dir"`

@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
-# T11N Panel installer / upgrader. Re-running it upgrades in place and keeps
-# the config, database and installed runtimes.
+# T11N Panel installer.
 #
 #   curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/install.sh | sudo bash
 #
+# It updates the system packages, then installs the panel and nothing else:
+# web server, databases, mail, … are chosen in the panel's App Store.
+# If the panel is already there it asks: update, reinstall or stop.
+#
 # Options (environment variables, placed after sudo):
-#   GH_TOKEN        optional GitHub token (only for a private fork / API rate limits)
+#   T11N_ACTION     update | reinstall | stop: answer for an existing panel
 #   T11N_VERSION    release tag to install (default: latest)
 #   T11N_BINARY     path to a local t11n binary: skips the download
 #   T11N_PORT       panel port on first install (default: random 20000-60000)
-#   T11N_NO_TOOLS=1 skip installing mise / uv / rustup / the PHP repository
-#   T11N_MINIMAL=1  skip the server components (nginx, ufw, git, cron, …)
+#   T11N_SKIP_UPGRADE=1  do not run "apt-get upgrade" first
+#   GH_TOKEN        optional GitHub token (only for a private fork / API rate limits)
 set -euo pipefail
 
+# Everything runs from main(), called on the last line: an interrupted
+# download can never execute half a script.
+main() {
 REPO="${T11N_REPO:-t11n-dev/t11n-panel}"
 BIN=/usr/local/bin/t11n
 ETC=/etc/t11n
@@ -41,21 +47,64 @@ case "${ID:-}" in
   *) APT=0; c_warn "$PRETTY_NAME is not tested; supported: Ubuntu 22.04/24.04, Debian 12/13" ;;
 esac
 
+# ---------------------------------------------------------------- existing panel
+# Never read from stdin: with "curl | bash" that is this script.
+ask() { # ask <prompt> → REPLY ("" without a terminal)
+  REPLY=""
+  if { : </dev/tty; } 2>/dev/null; then
+    printf '%s' "$1" >/dev/tty
+    read -r REPLY </dev/tty || REPLY=""
+  fi
+}
+
 UPGRADE=0
-[ -f "$ETC/config.json" ] && UPGRADE=1
+if [ -f "$ETC/config.json" ] || [ -x "$BIN" ]; then
+  OLD=$("$BIN" version 2>/dev/null || echo unknown)
+  ACTION=${T11N_ACTION:-}
+  if [ -z "$ACTION" ]; then
+    echo
+    c_warn "T11N Panel is already installed ($OLD)."
+    echo "   1) Update     keep settings, websites and data"
+    echo "   2) Reinstall  remove the panel and EVERYTHING it installed, then start fresh"
+    echo "   3) Stop       change nothing"
+    ask "Choose 1, 2 or 3 [3]: "
+    case "$REPLY" in 1) ACTION=update ;; 2) ACTION=reinstall ;; *) ACTION=stop ;; esac
+  fi
+  case "$ACTION" in
+    update) [ -f "$ETC/config.json" ] && UPGRADE=1 ;;
+    reinstall) ;;
+    stop) c_info "Nothing was changed. To choose without a prompt: T11N_ACTION=update or T11N_ACTION=reinstall"; exit 0 ;;
+    *) die "T11N_ACTION must be update, reinstall or stop" ;;
+  esac
+  if [ "$ACTION" = reinstall ]; then
+    UNINST=$(mktemp)
+    if [ -n "${T11N_UNINSTALLER:-}" ]; then
+      cp "$T11N_UNINSTALLER" "$UNINST"
+    else
+      curl -fsSL "https://raw.githubusercontent.com/$REPO/main/deploy/uninstall.sh" -o "$UNINST" || die "cannot download the uninstaller"
+    fi
+    # The uninstaller asks for its own confirmation before deleting data.
+    bash "$UNINST" || { rm -f "$UNINST"; die "reinstall cancelled"; }
+    rm -f "$UNINST"
+  fi
+fi
 
 # ---------------------------------------------------------------- packages
+NEW_PKGS=""
 if [ "$APT" = 1 ]; then
-  c_info "Installing base packages"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq curl ca-certificates openssl tar jq gnupg >/dev/null
-  if [ "${T11N_MINIMAL:-0}" != 1 ]; then
-    # Everything the panel drives: web server, firewall, scheduler, deploys, archives.
-    c_info "Installing server components (nginx, ufw, cron, git, zip, sqlite3, rsync, htop)"
-    apt-get install -y -qq nginx ufw cron git unzip zip sqlite3 rsync htop acl logrotate >/dev/null
-    systemctl enable -q --now nginx cron 2>/dev/null || true
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  apt_() { apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null; }
+  c_info "Updating package lists"
+  apt_ update -qq || die "apt-get update failed"
+  if [ "${T11N_SKIP_UPGRADE:-0}" != 1 ]; then
+    c_info "Upgrading system packages (this can take a few minutes)"
+    apt_ upgrade -y -qq >/dev/null || die "apt-get upgrade failed; fix it or set T11N_SKIP_UPGRADE=1"
   fi
+  c_info "Installing base packages"
+  installed() { dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 ~ /^i/ {print $2}' | sort -u; }
+  BEFORE=$(installed)
+  apt_ install -y -qq --no-install-recommends curl ca-certificates openssl tar jq >/dev/null
+  NEW_PKGS=$(comm -13 <(printf '%s\n' "$BEFORE") <(installed))
 else
   for b in curl openssl tar jq; do command -v $b >/dev/null || die "missing $b"; done
 fi
@@ -113,41 +162,12 @@ install -d -m 0750 -o root -g "$USER_NAME" "$ETC" "$ETC/tls"
 install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$DATA"
 install -d -m 0755 "$OPT" "$OPT/bin" "$OPT/runtimes"
 
-# ---------------------------------------------------------------- tools
-install_tools() {
-  if [ "$APT" = 1 ]; then
-    c_info "Installing build tools (C compiler for Rust, native npm/pip modules)"
-    apt-get install -y -qq build-essential pkg-config >/dev/null
-  fi
-  if [ ! -x "$OPT/bin/mise" ]; then
-    c_info "Installing mise (node, go, bun, deno)"
-    curl -fsSL https://mise.run | MISE_INSTALL_PATH="$OPT/bin/mise" sh >/dev/null 2>&1
-  fi
-  if [ ! -x "$OPT/bin/uv" ]; then
-    c_info "Installing uv (python)"
-    curl -fsSL https://astral.sh/uv/install.sh \
-      | env UV_INSTALL_DIR="$OPT/bin" UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1
-  fi
-  if [ ! -x "$OPT/runtimes/rust/cargo/bin/rustup" ]; then
-    c_info "Installing rustup (rust)"
-    curl -fsSL https://sh.rustup.rs | env RUSTUP_HOME="$OPT/runtimes/rust/rustup" \
-      CARGO_HOME="$OPT/runtimes/rust/cargo" sh -s -- -y --no-modify-path --default-toolchain none >/dev/null 2>&1
-  fi
-  if [ "$APT" = 1 ] && ! grep -rqsE 'ondrej|sury' /etc/apt/sources.list.d/; then
-    c_info "Adding PHP repository (Ondřej Surý)"
-    if [ "$ID" = ubuntu ]; then
-      apt-get install -y -qq software-properties-common >/dev/null
-      add-apt-repository -y ppa:ondrej/php >/dev/null
-    else
-      curl -fsSL https://packages.sury.org/debsuryorg-archive-keyring.deb -o "$TMP/sury.deb"
-      dpkg -i "$TMP/sury.deb" >/dev/null
-      echo "deb [signed-by=/usr/share/keyrings/debsuryorg-archive-keyring.gpg] https://packages.sury.org/php/ $VERSION_CODENAME main" \
-        > /etc/apt/sources.list.d/sury-php.list
-    fi
-    apt-get update -qq
-  fi
-}
-[ "${T11N_NO_TOOLS:-0}" = 1 ] || install_tools
+# Remember what was added, so that uninstall.sh removes exactly that.
+TRACK=$ETC/installed.json
+[ -s "$TRACK" ] || echo '{}' > "$TRACK"
+jq --arg new "$NEW_PKGS" '.packages = (((.packages // []) + ($new | split("\n") | map(select(. != "")))) | unique)' "$TRACK" > "$TRACK.new"
+chmod 0600 "$TRACK.new"
+mv -f "$TRACK.new" "$TRACK"
 
 # ---------------------------------------------------------------- config
 SERVER_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')
@@ -237,14 +257,8 @@ systemctl restart t11n-agent
 sleep 1
 systemctl restart t11n-panel
 
-if command -v ufw >/dev/null; then
-  # Pre-allow SSH, HTTP(S) and the panel so turning the firewall on later never locks you out.
-  for p in $(ss -Htlnp 2>/dev/null | awk '/sshd/ {n=split($4,a,":"); print a[n]}' | sort -u) 22; do
-    ufw allow "$p/tcp" >/dev/null 2>&1 || true
-  done
-  ufw allow 80/tcp >/dev/null 2>&1 || true
-  ufw allow 443/tcp >/dev/null 2>&1 || true
-  ufw allow "$PORT/tcp" >/dev/null 2>&1 && c_info "ufw: allowed SSH, 80, 443 and panel port $PORT"
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
+  ufw allow "$PORT/tcp" >/dev/null 2>&1 && c_info "ufw: allowed panel port $PORT"
 fi
 
 # ---------------------------------------------------------------- summary
@@ -276,9 +290,14 @@ else
   printf '  %-10s %s\n' "Username:" "admin ${D}(password unchanged)${R}"
 fi
 echo
+[ "$UPGRADE" = 0 ] && echo "  ${B}Next:${R} sign in and open the App Store to choose a web server, database, email…" && echo
 echo "  ${D}• Change the password after the first login (top-right menu → Change password)."
 echo "  • Show this again:        sudo t11n info"
 echo "  • Reset the password:     sudo -u $USER_NAME $BIN passwd -config $ETC/config.json admin"
 echo "  • The certificate is self-signed: your browser warns once."
 echo "  • Cloud firewall / NAT?   open TCP $PORT in your provider's dashboard.${R}"
+[ -f /var/run/reboot-required ] && echo && c_warn "The system upgrade needs a reboot: run 'reboot' when it suits you."
 echo
+}
+
+main "$@"

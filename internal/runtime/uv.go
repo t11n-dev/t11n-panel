@@ -33,7 +33,7 @@ func newUV(p Paths) *uv {
 func (u *uv) Info(context.Context) Info {
 	i := Info{Name: "python", Title: "Python", Backend: "uv", Available: fileExists(u.bin)}
 	if !i.Available {
-		i.Hint = "uv not found at " + u.bin
+		i.Hint = "set up on first use"
 	}
 	return i
 }

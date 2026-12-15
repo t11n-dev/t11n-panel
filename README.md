@@ -1,6 +1,12 @@
 # T11N Panel
 
-A lightweight control panel for a personal Linux VPS: system monitoring, language runtime management (Node.js, Python, Go, Rust, PHP, Bun, Deno), and — on the roadmap — apps, websites, databases and Docker.
+A lightweight control panel for a personal Linux VPS. The server starts empty; you choose what to install in the **App Store**, and everything can be removed again cleanly.
+
+- **Websites & domains**: Nginx *or* Apache (switch any time), PHP per site, reverse proxy, Let's Encrypt, DNS check. Each domain gets `/srv/www/<domain>/public_html`.
+- **Email**: Postfix + Dovecot + DKIM: mailboxes, forwarding, SMTP/IMAP/POP3, DNS records to copy, optional SMTP relay (Ubuntu 22.04/24.04, Debian 12).
+- **Databases**: MariaDB, PostgreSQL, Redis, SQL users with per-database access, phpMyAdmin.
+- **Users & access**: panel users, SSH/SFTP users and keys, SSH settings, FTP accounts locked to one site.
+- **Apps & tools**: Git deploys, Node.js/Python/Go/Rust/PHP/Bun/Deno, Docker, files, terminal, firewall, cron, backups (local/S3).
 
 UI language: English by default, Vietnamese available (switch in the header).
 
@@ -12,7 +18,7 @@ Ubuntu 22.04/24.04 or Debian 12/13, amd64 or arm64, as root:
 curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/install.sh | sudo bash
 ```
 
-The script prints the panel URL (`https://IP:PORT/<entrance>`), the user `admin` and its initial password. Run the same command again to **upgrade**: config, database and installed runtimes are kept.
+The script prints the panel URL (`https://IP:PORT/<entrance>`), the user `admin` and its initial password. It first upgrades the system packages, then installs only the panel. Run the same command again and it asks whether to **update** (keeps everything), **reinstall** from scratch, or **stop**.
 
 Options (environment variables, put them after `sudo`, e.g. `| sudo T11N_PORT=28443 bash`):
 
@@ -21,8 +27,8 @@ Options (environment variables, put them after `sudo`, e.g. `| sudo T11N_PORT=28
 | `T11N_VERSION=v0.1.0` | install a specific release (default: latest) |
 | `T11N_PORT=28443` | panel port on first install (default: random 20000–60000) |
 | `T11N_BINARY=/path/t11n` | install a local binary instead of downloading |
-| `T11N_NO_TOOLS=1` | skip installing mise / uv / rustup / the PHP repository |
-| `T11N_MINIMAL=1` | skip the server components (nginx, ufw, cron, git, zip, sqlite3, …) |
+| `T11N_ACTION=update` | answer for an existing panel: `update`, `reinstall` or `stop` |
+| `T11N_SKIP_UPGRADE=1` | do not upgrade the system packages first |
 
 Show the URL and login again, change a password, or update from the CLI
 (updates are also one click in **Settings → Updates**):
@@ -34,15 +40,13 @@ sudo -u t11n t11n passwd -config /etc/t11n/config.json admin
 
 ## Uninstall
 
-```bash
-# remove the panel only; apps, websites, databases and backups keep running
-curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo bash
+Removes the panel **and everything it installed**, including websites, databases, mailboxes and local backups:
 
-# remove everything the panel created as well (apps, sites, cron jobs, /srv/apps, /srv/www, backups)
-curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo T11N_PURGE=1 bash
+```bash
+curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/uninstall.sh | sudo bash
 ```
 
-Installed packages (nginx, MariaDB, PostgreSQL, Docker…) are never removed.
+Add `T11N_KEEP_DATA=1` after `sudo` to keep the data. The panel records what it adds in `/etc/t11n/installed.json`; software that was there before, or that your own packages need, is kept. The SSH server, its settings and SSH users are kept so you cannot be locked out.
 
 ## Architecture
 
@@ -73,7 +77,7 @@ Vue SPA ──HTTPS──► T11N Panel   (user t11n, systemd-hardened, writes o
 - CSRF token required on every state-changing request; login lockout after 5 failures in 15 minutes per IP.
 - The agent never runs a shell string: `exec` with an argv slice only, versions validated by regex (cannot start with `-`).
 - Audit log (`audit_log` table) for every state-changing action.
-- TLS: self-signed certificate at install time. TODO: Let's Encrypt once a domain is set.
+- The panel itself uses a self-signed TLS certificate; websites use Let's Encrypt.
 
 ## Layout
 

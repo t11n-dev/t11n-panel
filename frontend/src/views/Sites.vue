@@ -9,6 +9,7 @@ import type { DataTableColumns } from 'naive-ui'
 import { Globe, Plus, Lock, LockOpen, ArrowRightLeft, FileCode2, FolderTree, MoreHorizontal, ExternalLink } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import EmptyState from '../components/EmptyState.vue'
+import RuntimeBadge from '../components/RuntimeBadge.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import LogViewer from '../components/LogViewer.vue'
 import { get, post, put, del, toMs } from '../api'
@@ -21,30 +22,34 @@ const route = useRoute()
 const router = useRouter()
 const { run, task, confirm } = useUi()
 const sites = ref<SiteItem[]>([])
-const nginx = ref<{ installed: boolean; running: boolean } | null>(null)
+const web = ref<{ installed: boolean; running: boolean; server: string } | null>(null)
 const phpVersions = ref<string[]>([])
 
+const siteDir = (s: SiteItem) => `${s.dir || '/srv/www/' + s.spec.domains[0]}/${s.spec.root}`.replace(/\/+$/, '')
+
 async function load() {
-  const r = await get<{ sites: SiteItem[]; nginx: { installed: boolean; running: boolean } }>('/sites').catch(() => null)
+  const r = await get<{ sites: SiteItem[]; web: { installed: boolean; running: boolean; server: string } }>('/sites').catch(() => null)
   if (r) {
     sites.value = r.sites
-    nginx.value = r.nginx
+    web.value = r.web
   }
 }
 onMounted(async () => {
   await load()
   const rt = await get<Record<string, RtVersion[]>>('/runtimes/installed').catch(() => ({}) as Record<string, RtVersion[]>)
   phpVersions.value = (rt.php ?? []).map((v) => v.version)
-  if (route.query.new) {
+  if (route.query.new && web.value?.installed) {
     openEdit()
     form.value.name = String(route.query.name ?? '')
-    form.value.upstream = String(route.query.upstream ?? '')
+    if (route.query.upstream) form.value.upstream = String(route.query.upstream)
+    else form.value.type = 'static'
+    if (route.query.domain) form.value.domains = [String(route.query.domain)]
     router.replace({ query: {} })
   }
 })
 
 // --- create / edit -------------------------------------------------------------
-const empty = (): SiteSpec => ({ name: '', domains: [], type: 'proxy', upstream: '127.0.0.1:3000', root: '', php_version: '', ssl: true, force_https: true, max_body_mb: 64 })
+const empty = (): SiteSpec => ({ name: '', domains: [], type: 'proxy', upstream: 'http://127.0.0.1:3000', root: 'public_html', php_version: '', ssl: true, force_https: true, max_body_mb: 64 })
 const drawer = ref(false)
 const editing = ref(false)
 const form = ref<SiteSpec>(empty())
@@ -90,7 +95,7 @@ function onMenu(key: string, s: SiteItem) {
   if (key === 'edit') openEdit(s)
   else if (key === 'cert') issueCert(s)
   else if (key === 'logs') showLogs(s)
-  else if (key === 'files') router.push({ path: '/files', query: { path: s.spec.root || `/srv/www/${s.spec.name}` } })
+  else if (key === 'files') router.push({ path: '/files', query: { path: siteDir(s) } })
   else if (key === 'delete') {
     purge.value = false
     delSite.value = s
@@ -117,7 +122,7 @@ const cols = computed<DataTableColumns<SiteItem>>(() => [
     ]),
   },
   { title: t('sites.typeLabel'), key: 'type', width: 130, render: (s) => h(NTag, { size: 'small', bordered: false }, () => (s.spec.type === 'php' ? `PHP ${s.spec.php_version}` : t('sites.type.' + s.spec.type))) },
-  { title: t('sites.target'), key: 'target', ellipsis: { tooltip: true }, render: (s) => h('span', { class: 'mono small' }, s.spec.type === 'proxy' ? s.spec.upstream : s.spec.root || `/srv/www/${s.spec.name}`) },
+  { title: t('sites.target'), key: 'target', ellipsis: { tooltip: true }, render: (s) => h('span', { class: 'mono small' }, s.spec.type === 'proxy' ? s.spec.upstream : siteDir(s)) },
   { title: 'SSL', key: 'ssl', width: 170, render: (s) => h(StatusBadge, certState(s)) },
   {
     title: '', key: 'actions', width: 60,
@@ -141,22 +146,28 @@ const cols = computed<DataTableColumns<SiteItem>>(() => [
   <div class="page">
     <PageHeader :title="t('nav.sites')" :subtitle="t('sites.subtitle')" :icon="Globe">
       <template #meta>
-        <div v-if="nginx?.installed" class="row small" style="margin-top: 6px"><span class="muted">nginx</span><StatusBadge :state="nginx.running ? 'running' : 'stopped'" /></div>
+        <div v-if="web?.installed" class="row small" style="margin-top: 6px"><span class="muted">{{ web.server }}</span><StatusBadge :state="web.running ? 'running' : 'stopped'" /></div>
       </template>
-      <n-button v-if="nginx?.installed" type="primary" @click="openEdit()"><Plus :size="16" style="margin-right: 6px" />{{ t('sites.new') }}</n-button>
+      <n-button v-if="web?.installed" type="primary" @click="openEdit()"><Plus :size="16" style="margin-right: 6px" />{{ t('sites.new') }}</n-button>
     </PageHeader>
 
-    <n-card v-if="nginx && !nginx.installed">
-      <EmptyState :icon="Globe" :title="t('sites.nginxTitle')" :description="t('sites.nginxDesc')">
-        <n-button type="primary" @click="task(() => post('/nginx/install'), t('sites.nginxInstalled')).then(load)">{{ t('sites.installNginx') }}</n-button>
+    <n-card v-if="web && !web.installed">
+      <EmptyState :icon="Globe" :title="t('sites.webTitle')" :description="t('sites.webDesc')">
+        <div class="grid grid-2" style="width: 100%; max-width: 560px; text-align: left">
+          <div v-for="w in ['nginx', 'apache']" :key="w" class="choice" @click="task(() => post(`/software/${w}/install`), t('store.installed', { n: w })).then(load)">
+            <div class="row"><RuntimeBadge :name="w" :size="36" /><b>{{ w === 'nginx' ? 'Nginx' : 'Apache' }}</b></div>
+            <div class="muted small" style="margin: 10px 0 12px">{{ t('store.desc.' + w) }}</div>
+            <n-button type="primary" size="small" block>{{ t('common.install') }}</n-button>
+          </div>
+        </div>
       </EmptyState>
     </n-card>
-    <n-card v-else-if="nginx && !sites.length">
+    <n-card v-else-if="web && !sites.length">
       <EmptyState :icon="Globe" :title="t('sites.emptyTitle')" :description="t('sites.emptyDesc')">
         <n-button type="primary" @click="openEdit()"><Plus :size="16" style="margin-right: 6px" />{{ t('sites.new') }}</n-button>
       </EmptyState>
     </n-card>
-    <n-card v-else-if="nginx" content-style="padding: 0">
+    <n-card v-else-if="web" content-style="padding: 0">
       <n-data-table :columns="cols" :data="sites" :bordered="false" :row-key="(s: SiteItem) => s.spec.name" />
     </n-card>
 
@@ -181,7 +192,7 @@ const cols = computed<DataTableColumns<SiteItem>>(() => [
           </n-form-item>
           <template v-else>
             <n-form-item :label="t('sites.root')">
-              <n-input v-model:value="form.root" :placeholder="`/srv/www/${form.name || 'site'}`" class="mono" />
+              <n-input v-model:value="form.root" placeholder="public_html" class="mono"><template #prefix><span class="muted">/srv/www/{{ editing ? '…' : form.domains[0] || 'example.com' }}/</span></template></n-input>
             </n-form-item>
             <n-form-item v-if="form.type === 'php'" :label="t('sites.phpVersion')">
               <n-select v-model:value="form.php_version" :options="phpVersions.map((v) => ({ label: 'PHP ' + v, value: v }))" />

@@ -50,21 +50,30 @@ func GetStatus(ctx context.Context) Status {
 	return s
 }
 
+var dockerPkgs = []string{"docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin", "docker-ce-rootless-extras"}
+
 // Install uses Docker's official convenience script (docker-ce + compose plugin).
 func Install(ctx context.Context, log sysx.LogFunc) error {
-	tmp, err := os.CreateTemp("", "get-docker-*.sh")
-	if err != nil {
+	before := sysx.InstalledPackages(ctx)
+	if err := sysx.RunScript(ctx, log, "https://get.docker.com", nil); err != nil {
 		return err
 	}
-	tmp.Close()
-	defer os.Remove(tmp.Name())
-	if err := sysx.Run(ctx, sysx.Opts{}, log, "curl", "-fsSL", "https://get.docker.com", "-o", tmp.Name()); err != nil {
-		return err
-	}
-	if err := sysx.Run(ctx, sysx.Opts{}, log, "sh", tmp.Name()); err != nil {
-		return err
-	}
+	sysx.TrackNew(ctx, before)
+	sysx.Track(sysx.Installed{Repos: []string{"/etc/apt/sources.list.d/docker.list", "/etc/apt/sources.list.d/docker.sources", "/etc/apt/keyrings/docker.asc", "/etc/apt/keyrings/docker.gpg"}})
 	return sysx.Systemctl(ctx, "enable", "--now", "docker")
+}
+
+// Uninstall removes Docker Engine. Images, containers and volumes in
+// /var/lib/docker are deleted too.
+func Uninstall(ctx context.Context, log sysx.LogFunc) error {
+	sysx.Systemctl(ctx, "disable", "--now", "docker", "docker.socket", "containerd")
+	if err := sysx.AptPurge(ctx, log, dockerPkgs...); err != nil {
+		return err
+	}
+	for _, p := range []string{"/var/lib/docker", "/var/lib/containerd", "/etc/apt/sources.list.d/docker.list", "/etc/apt/sources.list.d/docker.sources", "/etc/apt/keyrings/docker.asc", "/etc/apt/keyrings/docker.gpg"} {
+		os.RemoveAll(p)
+	}
+	return nil
 }
 
 func jsonLines[T any](out []byte) []T {

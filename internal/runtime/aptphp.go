@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"t11n/panel/internal/sysx"
 )
 
 // aptPHP installs side-by-side php<X.Y>-fpm packages from the Ondřej Surý
@@ -26,8 +27,8 @@ var aptEnv = []string{"DEBIAN_FRONTEND=noninteractive", "LC_ALL=C"}
 func newAptPHP(p Paths) *aptPHP { return &aptPHP{shims: filepath.Join(p.RuntimesDir, "php-shims")} }
 
 func (a *aptPHP) Info(context.Context) Info {
-	i := Info{Name: "php", Title: "PHP", Backend: "apt (sury)", Available: fileExists("/usr/bin/apt-get") && fileExists("/usr/bin/dpkg-query")}
-	if !i.Available {
+	i := Info{Name: "php", Title: "PHP", Backend: "apt (sury)", Available: fileExists("/usr/bin/apt-get") && phpRepoPresent()}
+	if !fileExists("/usr/bin/apt-get") {
 		i.Hint = "requires Debian/Ubuntu (apt-get)"
 	}
 	return i
@@ -88,14 +89,11 @@ func (a *aptPHP) Install(ctx context.Context, v string, log LogFunc) error {
 	if err := checkVersion(phpVersion, v); err != nil {
 		return err
 	}
-	if err := run(ctx, aptEnv, log, "/usr/bin/apt-get", "update"); err != nil {
-		return err
-	}
-	args := []string{"install", "-y", "--no-install-recommends"}
+	var pkgs []string
 	for _, ext := range phpExtensions {
-		args = append(args, "php"+v+"-"+ext)
+		pkgs = append(pkgs, "php"+v+"-"+ext)
 	}
-	return run(ctx, aptEnv, log, "/usr/bin/apt-get", args...)
+	return sysx.AptInstall(ctx, sysx.LogFunc(log), pkgs...)
 }
 
 func (a *aptPHP) Uninstall(ctx context.Context, v string, log LogFunc) error {
@@ -109,7 +107,7 @@ func (a *aptPHP) Uninstall(ctx context.Context, v string, log LogFunc) error {
 	if len(pkgs) == 0 {
 		return nil
 	}
-	return run(ctx, aptEnv, log, "/usr/bin/apt-get", append([]string{"purge", "-y"}, pkgs...)...)
+	return sysx.AptPurge(ctx, sysx.LogFunc(log), pkgs...)
 }
 
 // Env exposes "php" (and phpize/php-config when present) for the chosen

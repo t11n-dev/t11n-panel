@@ -434,6 +434,9 @@ func (m *Manager) Deploy(ctx context.Context, s Spec, log sysx.LogFunc) (err err
 	}
 	asUser := sysx.Opts{CleanEnv: true, UID: u.UID, GID: u.GID}
 
+	if err := sysx.Ensure(ctx, log, map[string]string{"git": "git", "ssh": "openssh-client"}); err != nil {
+		return err
+	}
 	log("▸ Cloning " + s.Repo + " (" + s.Branch + ")")
 	o := asUser
 	o.Env, o.Dir = gitEnv, dir
@@ -537,6 +540,9 @@ func (m *Manager) Delete(ctx context.Context, name string, purge bool) error {
 
 // DeployKey returns the app's public key, generating it on first use.
 func (m *Manager) DeployKey(ctx context.Context, name string) (string, error) {
+	if err := sysx.Ensure(ctx, nil, map[string]string{"ssh-keygen": "openssh-client"}); err != nil {
+		return "", err
+	}
 	if err := validate.Name(name); err != nil {
 		return "", err
 	}

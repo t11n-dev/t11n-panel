@@ -34,18 +34,21 @@ func (s *Server) listSites(w http.ResponseWriter, r *http.Request) {
 	var ng struct {
 		Installed bool                       `json:"installed"`
 		Running   bool                       `json:"running"`
+		Server    string                     `json:"server"`
+		Dirs      map[string]string          `json:"dirs"`
 		Certs     map[string]json.RawMessage `json:"certs"`
 	}
 	s.agent.CallInto(r.Context(), "nginx.status", nil, &ng)
 	type view struct {
 		store.Site
 		Cert json.RawMessage `json:"cert,omitempty"`
+		Dir  string          `json:"dir,omitempty"`
 	}
 	res := make([]view, 0, len(list))
 	for _, x := range list {
-		res = append(res, view{Site: x, Cert: ng.Certs[x.Spec.Name]})
+		res = append(res, view{Site: x, Cert: ng.Certs[x.Spec.Name], Dir: ng.Dirs[x.Spec.Name]})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sites": res, "nginx": map[string]bool{"installed": ng.Installed, "running": ng.Running}})
+	writeJSON(w, http.StatusOK, map[string]any{"sites": res, "web": map[string]any{"installed": ng.Installed, "running": ng.Running, "server": ng.Server}})
 }
 
 func (s *Server) getSite(w http.ResponseWriter, r *http.Request) {
