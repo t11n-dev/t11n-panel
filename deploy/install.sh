@@ -2,13 +2,10 @@
 # t11n panel installer / upgrader. Re-running it upgrades in place and keeps
 # the config, database and installed runtimes.
 #
-# Private repo (token with read access to the repo's contents/releases):
-#   curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-#     https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/install.sh \
-#     | sudo GH_TOKEN="$GH_TOKEN" bash
+#   curl -fsSL https://raw.githubusercontent.com/t11n-dev/t11n-panel/main/deploy/install.sh | sudo bash
 #
-# Options (environment variables):
-#   GH_TOKEN        GitHub token, required while the repo is private
+# Options (environment variables, placed after sudo):
+#   GH_TOKEN        optional GitHub token (only for a private fork / API rate limits)
 #   T11N_VERSION    release tag to install (default: latest)
 #   T11N_BINARY     path to a local t11n binary: skips the download
 #   T11N_PORT       panel port on first install (default: random 20000-60000)
@@ -75,7 +72,7 @@ download_release() {
   fi
   c_info "Fetching release info from $REPO"
   gh_curl -H "Accept: application/vnd.github+json" "$rel_url" -o "$TMP/release.json" \
-    || die "cannot read release (private repo? set GH_TOKEN)"
+    || die "cannot read release info from $REPO"
   TAG=$(jq -r .tag_name "$TMP/release.json")
   tar="t11n-linux-$ARCH.tar.gz"
   for f in "$tar" SHA256SUMS; do

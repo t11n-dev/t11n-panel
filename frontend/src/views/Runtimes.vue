@@ -6,6 +6,7 @@ import {
 } from 'naive-ui'
 import { api } from '../api'
 import type { RuntimeInfo, RuntimeVersion, Task } from '../api'
+import { t } from '../i18n'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -89,10 +90,10 @@ async function run(action: 'install' | 'uninstall', version: string) {
 
 function confirmUninstall(v: string) {
   dialog.warning({
-    title: 'Gỡ cài đặt',
-    content: `Gỡ ${current.value} ${v}? Các app đang dùng phiên bản này sẽ ngừng chạy.`,
-    positiveText: 'Gỡ',
-    negativeText: 'Huỷ',
+    title: t('rt.confirmTitle'),
+    content: t('rt.confirmBody', { name: current.value, version: v }),
+    positiveText: t('rt.remove'),
+    negativeText: t('common.cancel'),
     onPositiveClick: () => run('uninstall', v),
   })
 }
@@ -105,7 +106,7 @@ onUnmounted(() => es?.close())
   <n-card title="Runtimes">
     <n-tabs type="line" :value="current" @update:value="select">
       <n-tab-pane v-for="p in providers" :key="p.name" :name="p.name" :tab="p.title">
-        <n-alert v-if="!p.available" type="warning" :title="`${p.title} chưa sẵn sàng`">
+        <n-alert v-if="!p.available" type="warning" :title="t('rt.notReady', { name: p.title })">
           {{ p.hint }}
         </n-alert>
         <template v-else>
@@ -114,11 +115,11 @@ onUnmounted(() => es?.close())
               v-model:value="selected"
               filterable
               tag
-              placeholder="Chọn phiên bản"
+              :placeholder="t('rt.pickVersion')"
               :options="remote.map((v) => ({ label: v, value: v }))"
               style="width: 260px"
             />
-            <n-button type="primary" :disabled="!selected" @click="run('install', selected!)">Cài đặt</n-button>
+            <n-button type="primary" :disabled="!selected" @click="run('install', selected!)">{{ t('rt.install') }}</n-button>
             <n-tag size="small" :bordered="false">{{ p.backend }}</n-tag>
           </n-space>
           <n-alert v-if="error" type="error" style="margin-bottom: 12px">{{ error }}</n-alert>
@@ -126,8 +127,8 @@ onUnmounted(() => es?.close())
             <n-table v-if="installed.length" size="small" :single-line="false">
               <thead>
                 <tr>
-                  <th>Phiên bản</th>
-                  <th>Đường dẫn</th>
+                  <th>{{ t('rt.version') }}</th>
+                  <th>{{ t('rt.path') }}</th>
                   <th style="width: 100px"></th>
                 </tr>
               </thead>
@@ -136,12 +137,12 @@ onUnmounted(() => es?.close())
                   <td>{{ v.version }}</td>
                   <td><code>{{ v.path }}</code></td>
                   <td>
-                    <n-button size="small" tertiary type="error" @click="confirmUninstall(v.version)">Gỡ</n-button>
+                    <n-button size="small" tertiary type="error" @click="confirmUninstall(v.version)">{{ t('rt.remove') }}</n-button>
                   </td>
                 </tr>
               </tbody>
             </n-table>
-            <n-empty v-else description="Chưa cài phiên bản nào" />
+            <n-empty v-else :description="t('rt.empty')" />
           </n-spin>
         </template>
       </n-tab-pane>

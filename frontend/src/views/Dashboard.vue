@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { NGrid, NGi, NCard, NProgress, NDescriptions, NDescriptionsItem, NStatistic } from 'naive-ui'
 import { api, formatBytes, formatDuration } from '../api'
 import type { SysInfo, SysStats } from '../api'
+import { t } from '../i18n'
 
 const info = ref<SysInfo>()
 const stats = ref<SysStats>()
@@ -40,7 +41,7 @@ const pct = (n: number | undefined) => Math.round(n ?? 0)
     <n-gi>
       <n-card title="CPU">
         <n-progress type="circle" :percentage="pct(stats?.cpu_percent)" />
-        <div class="sub">Load: {{ stats?.load.map((l) => l.toFixed(2)).join(' / ') }}</div>
+        <div class="sub">{{ t('dash.load') }}: {{ stats?.load.map((l) => l.toFixed(2)).join(' / ') }}</div>
       </n-card>
     </n-gi>
     <n-gi>
@@ -57,13 +58,13 @@ const pct = (n: number | undefined) => Math.round(n ?? 0)
     </n-gi>
     <n-gi>
       <n-card title="Network">
-        <n-statistic label="↓ Download" :value="formatBytes(rate.rx) + '/s'" />
-        <n-statistic label="↑ Upload" :value="formatBytes(rate.tx) + '/s'" style="margin-top: 8px" />
+        <n-statistic :label="t('dash.download')" :value="formatBytes(rate.rx) + '/s'" />
+        <n-statistic :label="t('dash.upload')" :value="formatBytes(rate.tx) + '/s'" style="margin-top: 8px" />
       </n-card>
     </n-gi>
   </n-grid>
 
-  <n-card title="Hệ thống" style="margin-top: 16px" v-if="info">
+  <n-card :title="t('dash.system')" style="margin-top: 16px" v-if="info">
     <n-descriptions :column="2" label-placement="left">
       <n-descriptions-item label="Hostname">{{ info.hostname }}</n-descriptions-item>
       <n-descriptions-item label="OS">{{ info.platform }} {{ info.platform_version }}</n-descriptions-item>
